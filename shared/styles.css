@@ -1,0 +1,53 @@
+/**
+ * OnlyFans Companion - injected styling.
+ *
+ * Injected items reuse onlyfans.com's own classes (.b-purchase__list-item,
+ * .b-purchase__list-item__count) and its SVG icon sprite (#icon-video,
+ * #icon-media), so they inherit the native typography and colors.
+ *
+ * The site's own duration counter lives in .b-purchase__list, which carries
+ * `g-text-ellipsis` (overflow:hidden + nowrap + ellipsis) and `flex-grow: 1`.
+ * Adding many durations there clips the extras, and letting it grow pushes any
+ * sibling onto a new row with a stray left margin. Instead every injected item
+ * goes into a single left-aligned wrapping group (.ofc-group) that sits flush
+ * with the native counters.
+ */
+
+/* Let the native counters shrink to their content and the row wrap if needed. */
+.content-icons.ofc-content-icons {
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+}
+
+.content-icons.ofc-content-icons .b-purchase__list {
+  flex: 0 0 auto;
+}
+
+/* Single group holding all durations plus the price-per-minute item. It grows
+   to fill the remaining width and wraps, staying flush left under the native
+   counters when there are many videos. */
+.content-icons .ofc-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  column-gap: 12px;
+  row-gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Injected items match the native list-item layout and typography. */
+.content-icons .ofc-item {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #8a96a3;
+}
