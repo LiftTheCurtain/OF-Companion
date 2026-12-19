@@ -315,7 +315,7 @@
     var label = formatPricePerMinute(price, totalSeconds);
     if (!label) return null;
     var li = buildIconItem(
-      'icon-media',
+      'icon-locked',
       label,
       videoCount +
         ' videos, ' +
