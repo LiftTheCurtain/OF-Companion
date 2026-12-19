@@ -328,6 +328,22 @@
     return li;
   }
 
+  /**
+   * Finds the native list item that shows the number of videos (the `li`
+   * holding the `#icon-video` sprite) inside a message's purchase list.
+   * The price-per-minute chip is inserted right after it so it always renders
+   * directly next to the video count, on the same row.
+   */
+  function findVideoCountItem(contentIcons) {
+    if (!contentIcons) return null;
+    var items = contentIcons.querySelectorAll('.b-purchase__list > li');
+    for (var i = 0; i < items.length; i++) {
+      var icon = items[i].querySelector('svg[data-icon-name="icon-video"]');
+      if (icon) return items[i];
+    }
+    return null;
+  }
+
   function processMessage(node) {
     var entry = resolveEntry(node);
     if (!entry || entry.videos.length < 2) return;
@@ -364,11 +380,14 @@
       });
     }
 
-    // Price-per-minute item (paid messages only).
+    // Price-per-minute item (paid messages only). It is inserted directly into
+    // the native purchase list, immediately after the video-count item, so the
+    // chip always renders right next to the number of videos on the same row
+    // regardless of how many per-video duration chips precede it.
     if (
       !entry.isFree &&
       entry.price > 0 &&
-      !group.querySelector('.ofc-item--price')
+      !contentIcons.querySelector('.ofc-item--price')
     ) {
       var priceItem = buildPriceItem(
         entry.price,
@@ -377,7 +396,15 @@
       );
       if (priceItem) {
         priceItem.classList.add('ofc-item--price');
-        group.appendChild(priceItem);
+        var videoCountItem = findVideoCountItem(contentIcons);
+        if (videoCountItem && videoCountItem.parentNode) {
+          videoCountItem.parentNode.insertBefore(
+            priceItem,
+            videoCountItem.nextSibling
+          );
+        } else {
+          group.appendChild(priceItem);
+        }
       }
     }
 
