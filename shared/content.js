@@ -152,6 +152,13 @@
     }
   });
 
+  // The page-world script tags message elements with their authoritative id as
+  // it discovers them (async, after Vue renders). Rescan when that happens so
+  // previously unmatched messages get their chips.
+  document.addEventListener('ofc:dom', function () {
+    scheduleScan();
+  });
+
   // ---------------------------------------------------------------------------
   // 3. Formatting helpers.
   // ---------------------------------------------------------------------------
@@ -219,12 +226,18 @@
   }
 
   function resolveEntry(node) {
+    // 0. Authoritative id annotated by the page-world script from the app's own
+    //    component data (see interceptor.js). This is the most reliable link and
+    //    is the only one that works for fully locked media, where the DOM offers
+    //    no hash, no caption and a misleading visible media count.
     var idAttr =
+      node.getAttribute('data-ofc-message-id') ||
       node.getAttribute('data-message-id') ||
       node.getAttribute('data-id') ||
       node.getAttribute('data-messageid');
     if (idAttr != null) {
-      if (byId.has(Number(idAttr))) return byId.get(Number(idAttr));
+      var numericId = Number(idAttr);
+      if (!isNaN(numericId) && byId.has(numericId)) return byId.get(numericId);
       if (byId.has(idAttr)) return byId.get(idAttr);
     }
 
