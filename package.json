@@ -6,6 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "icons": "node icons.mjs",
     "build": "node build.mjs",
     "package": "node package.mjs"
   }
