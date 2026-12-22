@@ -6,10 +6,10 @@
  *     chat-messages and posts API responses without issuing our own signed
  *     requests.
  *  2. Cache per-item media metadata (video durations, price).
- *  3. Scan the DOM and inject, for every chat message *or* feed post with 2+
+ *  3. Scan the DOM and inject, for every chat message *or* feed post containing
  *     videos:
- *       - a row of per-video duration chips
- *       - a price-per-minute chip next to the video count
+ *       - a row of per-video duration chips when there are 2+ videos
+ *       - a price-per-minute chip next to the video count for any paid content
  *     styled to look native to onlyfans.com.
  *
  * Chat messages and feed posts share the same data shape and the same
@@ -388,7 +388,7 @@
       'icon-locked',
       label,
       videoCount +
-        ' videos, ' +
+        (videoCount === 1 ? ' video, ' : ' videos, ') +
         formatDuration(totalSeconds) +
         ' total for $' +
         price
@@ -465,7 +465,17 @@
    */
   function processCard(node) {
     var entry = resolveEntry(node);
-    var qualifies = !!entry && entry.videos.length >= 2;
+
+    // A card qualifies when we have something useful to show:
+    //  - 2+ videos: per-video duration chips (the native UI only shows the
+    //    count, so the individual durations are missing).
+    //  - 1+ videos in paid content: a price-per-minute chip. Native UI shows a
+    //    single video's own duration, so no duration chips are needed, but the
+    //    price-per-minute hint is still valuable.
+    var hasMultipleVideos = !!entry && entry.videos.length >= 2;
+    var hasPricePerMinute =
+      !!entry && entry.videos.length >= 1 && !entry.isFree && entry.price > 0;
+    var qualifies = hasMultipleVideos || hasPricePerMinute;
 
     var signature = qualifies
       ? String(entry.id) +
@@ -507,18 +517,24 @@
     // row with a stray left margin.
     contentIcons.classList.add('ofc-content-icons');
 
-    var group = document.createElement('ul');
-    group.className = 'ofc-group';
-    buildDurationItems(entry.videos).forEach(function (li) {
-      li.classList.add('ofc-item--duration');
-      group.appendChild(li);
-    });
-    contentIcons.appendChild(group);
+    // Per-video duration chips are only meaningful when more than one video is
+    // attached (the native UI already shows a lone video's own duration).
+    var group = null;
+    if (hasMultipleVideos) {
+      group = document.createElement('ul');
+      group.className = 'ofc-group';
+      buildDurationItems(entry.videos).forEach(function (li) {
+        li.classList.add('ofc-item--duration');
+        group.appendChild(li);
+      });
+      contentIcons.appendChild(group);
+    }
 
-    // Price-per-minute item (paid content only). It is inserted directly into
-    // the native purchase list, immediately after the video-count item, so the
-    // chip always renders right next to the number of videos on the same row.
-    if (!entry.isFree && entry.price > 0) {
+    // Price-per-minute item (paid content only, one or many videos). It is
+    // inserted directly into the native purchase list, immediately after the
+    // video-count item, so the chip always renders right next to the number of
+    // videos on the same row.
+    if (hasPricePerMinute) {
       var priceItem = buildPriceItem(
         entry.price,
         totalSeconds,
@@ -532,8 +548,10 @@
             priceItem,
             videoCountItem.nextSibling
           );
-        } else {
+        } else if (group) {
           group.appendChild(priceItem);
+        } else {
+          contentIcons.appendChild(priceItem);
         }
       }
     }

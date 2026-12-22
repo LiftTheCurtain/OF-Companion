@@ -1,10 +1,11 @@
 # OnlyFans Companion
 
 A browser extension for Chrome and Firefox that adds information onlyfans.com
-does not show for chat messages and feed posts with **multiple** videos:
+does not show for chat messages and feed posts that contain videos:
 
-- the duration of **each** video in the message or post
-- the **price per minute** across all videos
+- the duration of **each** video when a message or post has **multiple** videos
+- the **price per minute** across all videos, for **any** paid message or post
+  (including ones with a single video)
 
 The added information is embedded into the page so it looks like it was
 rendered by onlyfans.com itself.
@@ -86,6 +87,6 @@ dist/of-companion-firefox.zip   # Firefox
 ## Testing
 
 Sign in at onlyfans.com, then open either a chat containing a message with
-multiple videos, or a feed post with multiple videos. Each video should show an
-`m:ss` duration chip and, for paid content, a `$X.XX/min` chip next to the
-video count.
+videos, or a feed post with videos. Messages and posts with multiple videos
+should show an `m:ss` duration chip per video; paid content of any video count
+should show a `$X.XX/min` chip next to the video count.
