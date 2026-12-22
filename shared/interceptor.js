@@ -31,12 +31,36 @@
   //      https://onlyfans.com/api2/v2/users/123/posts?... (profile feed)
   var POSTS_RE = /\/api2\/v2\/(?:users\/[^/?]+\/)?posts\/?(?:\?|$)/;
 
+  /**
+   * Broadcasts a payload to the isolated-world content script.
+   *
+   * The payload crosses as a JSON *string*, never a bare object. Firefox
+   * content scripts are a separate privileged scope, and handing a page script
+   * an object through `CustomEvent.detail` makes the receiver throw
+   * "Permission denied to access property": it reads the object as empty.
+   * Chrome clones objects across worlds automatically, so this only bites in
+   * Firefox - but primitives are shared safely everywhere, so a string works
+   * in both. See "Share objects with page scripts" (MDN).
+   */
   function dispatch(name, detail) {
     try {
-      document.dispatchEvent(new CustomEvent(name, { detail: detail }));
+      var payload = typeof detail === 'string' ? detail : JSON.stringify(detail);
+      document.dispatchEvent(new CustomEvent(name, { detail: payload }));
     } catch (e) {
       /* never break the host page */
     }
+  }
+
+  /** Reverses `dispatch`: accepts either a JSON string or a live object. */
+  function parseDetail(detail) {
+    if (typeof detail === 'string') {
+      try {
+        return JSON.parse(detail);
+      } catch (e) {
+        return null;
+      }
+    }
+    return detail || null;
   }
 
   /**
@@ -598,7 +622,7 @@
   }
 
   document.addEventListener(DOWNLOAD_EVENT, function (event) {
-    var detail = event && event.detail;
+    var detail = parseDetail(event && event.detail);
     if (!detail || !Array.isArray(detail.items) || !detail.items.length) return;
     var batchId = String(detail.batchId || Date.now());
     // Fire and forget; progress is reported back through PROGRESS_EVENT. Guard

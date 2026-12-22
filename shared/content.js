@@ -203,9 +203,26 @@
     scheduleScan();
   }
 
+  /**
+   * Cross-world events arrive as JSON strings, because Firefox denies page
+   * scripts access to object-valued `CustomEvent.detail` coming from a content
+   * script (and vice versa). Accept a live object too, for safety.
+   */
+  function parseDetail(detail) {
+    if (typeof detail === 'string') {
+      try {
+        return JSON.parse(detail);
+      } catch (e) {
+        return null;
+      }
+    }
+    return detail || null;
+  }
+
   document.addEventListener('ofc:messages', function (event) {
     try {
-      handlePayload(event.detail && event.detail.payload);
+      var detail = parseDetail(event.detail);
+      handlePayload(detail && detail.payload);
     } catch (e) {
       /* ignore */
     }
@@ -215,7 +232,8 @@
   // per-item shape as chat messages, so they feed the same cache.
   document.addEventListener('ofc:posts', function (event) {
     try {
-      handlePayload(event.detail && event.detail.payload);
+      var detail = parseDetail(event.detail);
+      handlePayload(detail && detail.payload);
     } catch (e) {
       /* ignore */
     }
@@ -256,7 +274,7 @@
   }
 
   document.addEventListener('ofc:download-progress', function (event) {
-    var detail = event && event.detail;
+    var detail = parseDetail(event && event.detail);
     if (!detail || !detail.batchId) return;
     var batch = activeBatches[detail.batchId];
     if (!batch || !batch.button) return;
@@ -842,7 +860,12 @@
     }, 25 * 60 * 1000);
 
     document.dispatchEvent(
-      new CustomEvent('ofc:download', { detail: { batchId: batchId, items: items } })
+      new CustomEvent('ofc:download', {
+        // Cross the world boundary as a JSON string: Firefox denies page
+        // scripts access to object details from a content script (see
+        // dispatch() in interceptor.js).
+        detail: JSON.stringify({ batchId: batchId, items: items }),
+      })
     );
   }
 
