@@ -418,6 +418,49 @@
   }
 
   /**
+   * Fallback creator handle read from the profile links a card renders. Used
+   * when the page-world script could not resolve one from the component data
+   * (e.g. a cached API entry whose `fromUser` only carries an id).
+   *
+   * Captions often contain `@mention` links to other users, so links inside the
+   * caption text are skipped; author/avatar links are preferred.
+   */
+  var RESERVED_ROUTES =
+    /^(my|settings|help|discover|notifications|messages|explore|search|login|signup|auth|posts|users|api2|terms|privacy|about|faq|support)$/i;
+  var AUTHOR_LINK_SELECTOR =
+    'a.b-username, a.g-user-realname__wrapper, .b-post__user a[href], ' +
+    '.g-avatar a[href], a[at-attr="user_name"]';
+  var TEXT_CONTAINER_SELECTOR =
+    '.m-editor-fs__default, .b-post__text, .b-chat__message__text';
+
+  function handleFromHref(href) {
+    var m = /^\/([a-z0-9_.-]{2,40})\/?(?:[?#]|$)/i.exec(href || '');
+    if (!m) return '';
+    return RESERVED_ROUTES.test(m[1]) ? '' : m[1];
+  }
+
+  function domUsername(node) {
+    var preferred = node.querySelectorAll(AUTHOR_LINK_SELECTOR);
+    for (var p = 0; p < preferred.length; p++) {
+      var preferredName = handleFromHref(preferred[p].getAttribute('href'));
+      if (preferredName) return preferredName;
+    }
+    var anchors = node.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length; i++) {
+      var anchor = anchors[i];
+      if (
+        typeof anchor.closest === 'function' &&
+        anchor.closest(TEXT_CONTAINER_SELECTOR)
+      ) {
+        continue;
+      }
+      var handle = handleFromHref(anchor.getAttribute('href'));
+      if (handle) return handle;
+    }
+    return '';
+  }
+
+  /**
    * Builds an entry directly from the data the page-world script annotated onto
    * the element (see interceptor.js). This is the authoritative source: it is
    * read straight from the app's own component props, so it works even for
@@ -458,6 +501,7 @@
 
     return {
       id: idAttr != null && idAttr !== '' ? idAttr : null,
+      username: node.getAttribute('data-ofc-username') || '',
       price: price,
       isFree: node.getAttribute('data-ofc-free') === '1' || price <= 0,
       mediaCount: durations.length,
@@ -601,6 +645,24 @@
    * render no such block, so we create one and insert it straight after the
    * media grid, mirroring where the native block sits in paid posts.
    */
+  /**
+   * Picks the element the injected content should be placed after.
+   *
+   * Chat messages nest `.b-post-media-holder` inside `.b-chat__message__media`,
+   * a fixed-aspect box with `overflow: hidden`; anything injected inside it is
+   * clipped and never paints (no "Download all" button, no chips). The media
+   * *wrapper* is its unclipped, body-level sibling, so it is preferred. Feed
+   * posts have no such wrapper, and their `.b-post-media-holder` sits in a
+   * plain, visible container.
+   */
+  function mediaAnchor(node) {
+    return (
+      node.querySelector('.b-chat__message__media-wrapper') ||
+      node.querySelector('.b-post-media-holder') ||
+      node.querySelector('.post_media')
+    );
+  }
+
   function ensureChipContainer(node) {
     var native = node.querySelector(CONTENT_ICONS_SELECTOR);
     if (native) return native;
@@ -609,10 +671,7 @@
     var existing = node.querySelector('.ofc-chips');
     if (existing && existing.parentNode) return existing;
 
-    var media =
-      node.querySelector('.b-post-media-holder') ||
-      node.querySelector('.b-chat__message__media-wrapper') ||
-      node.querySelector('.post_media');
+    var media = mediaAnchor(node);
     if (!media || !media.parentNode) return null;
 
     var container = document.createElement('div');
@@ -802,8 +861,7 @@
     var anchor =
       node.querySelector('.ofc-chips') ||
       node.querySelector(CONTENT_ICONS_SELECTOR) ||
-      node.querySelector('.b-post-media-holder') ||
-      node.querySelector('.b-chat__message__media-wrapper');
+      mediaAnchor(node);
     if (!anchor) return;
 
     var container = document.createElement('div');
@@ -823,7 +881,7 @@
     if (!downloads.length) return;
 
     var batchId = 'ofc-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-    var base = filenameBase(entry);
+    var base = filenameBase(entry, node);
     var items = downloads.map(function (d, index) {
       return {
         url: d.url,
@@ -869,10 +927,42 @@
     );
   }
 
-  /** A short, human-readable base filename, e.g. "ofc-12616134430038". */
-  function filenameBase(entry) {
+  /**
+   * A short, human-readable base filename, prefixed with the creator's username
+   * when one can be resolved, e.g. "jill.hardener-ofc-12616134430038".
+   */
+  function filenameBase(entry, node) {
     var id = entry.id != null && entry.id !== '' ? String(entry.id) : 'media';
-    return 'ofc-' + id.replace(/[^a-z0-9]/gi, '').slice(0, 24);
+    var safeId = String(id).replace(/[^a-z0-9]/gi, '').slice(0, 24);
+    var username = entry.username || domAuthorFallback(node);
+    var prefix = cleanUsername(username);
+    return (prefix ? prefix + '-' : '') + 'ofc-' + safeId;
+  }
+
+  /**
+   * Fallback creator handle for a card whose annotation carried no username.
+   *
+   * Only feed posts read their author from the DOM: a `.b-post` renders its
+   * author's link explicitly. Chat message rows may show the *viewer's* avatar,
+   * so resolving from a chat row's links could mislabel a file; on chat pages we
+   * rely solely on the username annotated from harvested component data.
+   */
+  function domAuthorFallback(node) {
+    if (!node || !node.matches || !node.matches(POST_SELECTOR)) return '';
+    return domUsername(node);
+  }
+
+  /**
+   * Sanitises a handle for use in a filename, or '' when unusable. Dots become
+   * underscores, so "jill.hardener" cannot be mistaken for a file extension.
+   */
+  function cleanUsername(username) {
+    return String(username || '')
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[^a-z0-9._-]/gi, '')
+      .replace(/\./g, '_')
+      .slice(0, 40);
   }
 
   // ---------------------------------------------------------------------------

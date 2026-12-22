@@ -1,6 +1,6 @@
 {
   "name": "of-companion",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Browser extension showing per-video duration and price per minute for messages and posts with videos on onlyfans.com.",
   "license": "MIT",

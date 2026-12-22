@@ -30,6 +30,9 @@
   // e.g. https://onlyfans.com/api2/v2/posts?limit=10      (timeline / feed)
   //      https://onlyfans.com/api2/v2/users/123/posts?... (profile feed)
   var POSTS_RE = /\/api2\/v2\/(?:users\/[^/?]+\/)?posts\/?(?:\?|$)/;
+  // Every other API response (chat list, single chat, user profile, ...) is only
+  // scanned for usernames, so creators can be named in downloaded files.
+  var HARVEST_RE = /\/api2\//;
 
   /**
    * Broadcasts a payload to the isolated-world content script.
@@ -77,6 +80,89 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Username harvesting
+  //
+  // The messages endpoint is requested with `skip_users=all`, so `fromUser`
+  // carries only an id - no username. To name downloaded files after their
+  // creator we pick usernames up wherever the API does expose them (chat list,
+  // single-chat header payload, profile, feed authors) and keep an id -> username
+  // map. A card's author can then be resolved by its `fromUser`/`author` id.
+  // ---------------------------------------------------------------------------
+
+  var USERS_BY_ID = Object.create(null);
+  var USER_FIELDS = ['username', 'name'];
+  var ID_FIELDS = ['id', 'userId', 'user_id'];
+
+  function rememberUser(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    var username = null;
+    for (var f = 0; f < USER_FIELDS.length; f++) {
+      var candidate = obj[USER_FIELDS[f]];
+      if (typeof candidate === 'string' && candidate) {
+        username = candidate;
+        break;
+      }
+    }
+    if (!username) return false;
+    var changed = false;
+    for (var i = 0; i < ID_FIELDS.length; i++) {
+      var id = obj[ID_FIELDS[i]];
+      if (id != null && id !== '') {
+        var key = String(id);
+        if (USERS_BY_ID[key] !== username) {
+          USERS_BY_ID[key] = username;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Walks any JSON payload and records every { id, username } pair it finds.
+   * Returns true when at least one new mapping was learned, so the caller can
+   * re-annotate the cards it has already seen.
+   */
+  function harvestUsers(value, depth) {
+    if (!value || typeof value !== 'object' || (depth || 0) > 6) return false;
+    if (Array.isArray(value)) {
+      var arrayChanged = false;
+      for (var i = 0; i < value.length && i < 200; i++) {
+        if (harvestUsers(value[i], (depth || 0) + 1)) arrayChanged = true;
+      }
+      return arrayChanged;
+    }
+    var changed = rememberUser(value);
+    var keys = Object.keys(value);
+    for (var k = 0; k < keys.length && k < 60; k++) {
+      var child = value[keys[k]];
+      if (child && typeof child === 'object') {
+        if (harvestUsers(child, (depth || 0) + 1)) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Looks up a username for a user object or bare id, or '' when unknown. */
+  function usernameFor(userOrId) {
+    if (userOrId == null) return '';
+    if (typeof userOrId === 'object') {
+      for (var f = 0; f < USER_FIELDS.length; f++) {
+        var direct = userOrId[USER_FIELDS[f]];
+        if (typeof direct === 'string' && direct) return direct;
+      }
+      for (var i = 0; i < ID_FIELDS.length; i++) {
+        var id = userOrId[ID_FIELDS[i]];
+        if (id != null && id !== '' && USERS_BY_ID[String(id)]) {
+          return USERS_BY_ID[String(id)];
+        }
+      }
+      return '';
+    }
+    return USERS_BY_ID[String(userOrId)] || '';
+  }
+
+  // ---------------------------------------------------------------------------
   // fetch
   // ---------------------------------------------------------------------------
   var originalFetch = window.fetch;
@@ -89,8 +175,9 @@
           ? input.url
           : '';
       var endpoint = matchEndpoint(url);
+      var harvest = !endpoint && HARVEST_RE.test(url);
       var promise = originalFetch.apply(this, arguments);
-      if (endpoint) {
+      if (endpoint || harvest) {
         promise
           .then(function (response) {
             try {
@@ -99,10 +186,17 @@
                 .clone()
                 .json()
                 .then(function (data) {
-                  dispatch(endpoint.event, {
-                    chatId: endpoint.chatId,
-                    payload: data,
-                  });
+                  var learned = harvestUsers(data, 0);
+                  if (endpoint) {
+                    dispatch(endpoint.event, {
+                      chatId: endpoint.chatId,
+                      payload: data,
+                    });
+                  } else if (learned) {
+                    // A newly learned creator name can name cards we already
+                    // annotated, so refresh them.
+                    scheduleAnnotate();
+                  }
                 })
                 .catch(function () {});
             } catch (e) {
@@ -127,15 +221,17 @@
     XHR.prototype.open = function (method, url) {
       try {
         this.__ofcEndpoint = matchEndpoint(url);
+        this.__ofcHarvest = !this.__ofcEndpoint && HARVEST_RE.test(url);
       } catch (e) {
         this.__ofcEndpoint = null;
+        this.__ofcHarvest = false;
       }
       return originalOpen.apply(this, arguments);
     };
 
     XHR.prototype.send = function () {
       var self = this;
-      if (this.__ofcEndpoint) {
+      if (this.__ofcEndpoint || this.__ofcHarvest) {
         this.addEventListener('load', function () {
           try {
             var data;
@@ -149,10 +245,15 @@
             } else {
               return;
             }
-            dispatch(self.__ofcEndpoint.event, {
-              chatId: self.__ofcEndpoint.chatId,
-              payload: data,
-            });
+            var learned = harvestUsers(data, 0);
+            if (self.__ofcEndpoint) {
+              dispatch(self.__ofcEndpoint.event, {
+                chatId: self.__ofcEndpoint.chatId,
+                payload: data,
+              });
+            } else if (learned) {
+              scheduleAnnotate();
+            }
           } catch (e) {
             /* ignore */
           }
@@ -186,6 +287,7 @@
   var PRICE_ATTR = 'data-ofc-price';
   var FREE_ATTR = 'data-ofc-free';
   var DOWNLOADS_ATTR = 'data-ofc-downloads';
+  var USERNAME_ATTR = 'data-ofc-username';
 
   var LAST_ATTR = 'data-ofc-last';
 
@@ -216,6 +318,108 @@
       vm = vm.parent || vm.$parent;
     }
     return null;
+  }
+
+  // Author fields that may carry the card's creator, in order of preference.
+  // OnlyFans uses fromUser for chat messages and a `user`-ish field for posts.
+  var AUTHOR_KEYS = ['fromUser', 'author', 'user', 'creator', 'from_user'];
+
+  /**
+   * Resolves the creator username for a card.
+   *
+   * `content` is the message/post object; the messages endpoint is fetched with
+   * `skip_users=all`, so its `fromUser` only carries an id. We therefore fall
+   * back to the author/profile links rendered in the card itself, and - for feed
+   * posts only - to a user object on an ancestor component (on a profile feed
+   * that ancestor is the profile owner).
+   *
+   * The ancestor scan is deliberately skipped for chat messages: there the
+   * nearest user object can be the *viewer*, which would mislabel every file.
+   * Chat creators are instead resolved through the harvested id -> username map
+   * (the chat list exposes them), so their `fromUser` id still names the file.
+   */
+  function resolveUsername(node, content, target) {
+    // 1. The content object's own author fields (post author, message sender).
+    for (var i = 0; i < AUTHOR_KEYS.length; i++) {
+      var author = content && content[AUTHOR_KEYS[i]];
+      if (author == null) continue;
+      var name = usernameFor(author);
+      if (name) return name;
+    }
+
+    // 2. A creator link rendered inside the card (avatar / author handle).
+    var linked = usernameFromLinks(node);
+    if (linked) return linked;
+
+    // 3. A user object on an ancestor component - posts only (see above).
+    if (!target || target.selector !== '.b-post') return '';
+    var vm = node.__vue__;
+    var depth = 0;
+    while (vm && depth++ < 40) {
+      var props = vm.props || vm.$props;
+      if (props) {
+        var keys = Object.keys(props);
+        for (var k = 0; k < keys.length; k++) {
+          var value = props[keys[k]];
+          if (!value || typeof value !== 'object') continue;
+          // Only trust a user-shaped object, never the post itself.
+          if (Array.isArray(value) || value.media) continue;
+          if (value.username && (value.id != null || value.userId != null)) {
+            return value.username;
+          }
+        }
+      }
+      vm = vm.parent || vm.$parent;
+    }
+
+    return '';
+  }
+
+  /**
+   * Reads a creator handle from the profile links OnlyFans renders in a card.
+   *
+   * Captions frequently contain `@mention` links to *other* users, so those are
+   * skipped: only author/avatar links (or links outside the caption text) are
+   * trusted. System routes are ignored as well.
+   */
+  var RESERVED_ROUTES =
+    /^(my|settings|help|discover|notifications|messages|explore|search|login|signup|auth|posts|users|api2|terms|privacy|about|faq|support)$/i;
+  // Author / avatar link hooks the site uses, tried before any generic link.
+  var AUTHOR_LINK_SELECTOR =
+    'a.b-username, a.g-user-realname__wrapper, .b-post__user a[href], ' +
+    '.g-avatar a[href], a[at-attr="user_name"], a[data-ofc-author-link]';
+  // Containers whose links are body copy (mentions), not the author.
+  var TEXT_CONTAINER_SELECTOR =
+    '.m-editor-fs__default, .b-post__text, .b-chat__message__text';
+
+  function handleFromHref(href) {
+    var m = /^\/([a-z0-9_.-]{2,40})\/?(?:[?#]|$)/i.exec(href || '');
+    if (!m) return '';
+    return RESERVED_ROUTES.test(m[1]) ? '' : m[1];
+  }
+
+  function usernameFromLinks(node) {
+    // Prefer an explicit author/avatar link.
+    var preferred = node.querySelectorAll(AUTHOR_LINK_SELECTOR);
+    for (var p = 0; p < preferred.length; p++) {
+      var preferredName = handleFromHref(preferred[p].getAttribute('href'));
+      if (preferredName) return preferredName;
+    }
+
+    // Otherwise accept a profile link, but never one inside caption text.
+    var anchors = node.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length; i++) {
+      var anchor = anchors[i];
+      if (
+        typeof anchor.closest === 'function' &&
+        anchor.closest(TEXT_CONTAINER_SELECTOR)
+      ) {
+        continue;
+      }
+      var handle = handleFromHref(anchor.getAttribute('href'));
+      if (handle) return handle;
+    }
+    return '';
   }
 
   /** Collects the durations (in seconds) of every video in a content object. */
@@ -308,6 +512,7 @@
     var downloads = downloadableMedia(content);
     if (!durations.length && !downloads.length) return false;
 
+    var username = resolveUsername(node, content, target);
     var price = Number(content.price);
     var isFree = content.isFree === true || !(price > 0);
     var signature =
@@ -319,12 +524,19 @@
       '|' +
       (isFree ? '1' : '0') +
       '|' +
+      username +
+      '|' +
       downloadsSignature(downloads);
 
     // Nothing changed since the last pass - leave the DOM untouched.
     if (node.getAttribute(LAST_ATTR) === signature) return false;
 
     if (content.id != null) node.setAttribute(ID_ATTR, String(content.id));
+    if (username) {
+      node.setAttribute(USERNAME_ATTR, username);
+    } else {
+      node.removeAttribute(USERNAME_ATTR);
+    }
     node.setAttribute(VIDEOS_ATTR, JSON.stringify(durations));
     if (downloads.length) {
       node.setAttribute(DOWNLOADS_ATTR, JSON.stringify(downloads));
