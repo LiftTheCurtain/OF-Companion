@@ -28,7 +28,8 @@
 /* Single group holding all durations plus the price-per-minute item. It grows
    to fill the remaining width and wraps, staying flush left under the native
    counters when there are many videos. */
-.content-icons .ofc-group {
+.content-icons .ofc-group,
+.ofc-chips .ofc-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -42,7 +43,8 @@
 }
 
 /* Injected items match the native list-item layout and typography. */
-.content-icons .ofc-item {
+.content-icons .ofc-item,
+.ofc-chips .ofc-item {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -50,4 +52,21 @@
   font-size: 12px;
   font-weight: 500;
   color: #8a96a3;
+}
+
+/* Fallback container for cards that render no native .content-icons block
+   (free multi-video posts). It mirrors the native block's placement directly
+   under the media grid so the chips still look like part of the page. */
+.ofc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  padding: 8px 12px 0;
+  color: #8a96a3;
+}
+
+.ofc-chips .ofc-group {
+  flex: 1 1 auto;
 }

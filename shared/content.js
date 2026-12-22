@@ -3,21 +3,32 @@
  *
  * Responsibilities:
  *  1. Inject the page-world interceptor (interceptor.js) so we can observe
- *     chat messages API responses without issuing our own signed requests.
- *  2. Cache per-message media metadata (video durations, price).
- *  3. Scan the chat DOM and inject, for every message with 2+ videos:
- *       - a row of per-video duration chips below the media grid
- *       - a price-per-minute chip inside the message's purchase block
+ *     chat-messages and posts API responses without issuing our own signed
+ *     requests.
+ *  2. Cache per-item media metadata (video durations, price).
+ *  3. Scan the DOM and inject, for every chat message *or* feed post with 2+
+ *     videos:
+ *       - a row of per-video duration chips
+ *       - a price-per-minute chip next to the video count
  *     styled to look native to onlyfans.com.
+ *
+ * Chat messages and feed posts share the same data shape and the same
+ * `.content-icons` markup, so the same processing path handles both. Two
+ * container elements are scanned:
+ *   chat message  .b-chat__message
+ *   feed post     .b-post
  *
  * Selectors verified against the live site (2026-12):
  *   message      .b-chat__message            [at-attr="chat_message"]
- *   caption      .m-editor-fs__default
- *   media grid   .b-chat__message__media-wrapper
- *   purchase     .m-purchase-chat / .b-subscribe-block
+ *   post         .b-post                     (Vue component `UsersPost`)
+ *   caption      .m-editor-fs__default       (message) / .b-post__text (post)
+ *   media grid   .b-chat__message__media-wrapper / .b-post-media-holder
+ *   purchase     .content-icons > .b-purchase__list
  *
- * The DOM exposes no message id, so API messages are matched to DOM nodes by,
- * in order of reliability:
+ * The isolated world cannot read the app's Vue component instances, so the
+ * page-world script annotates each card element with its authoritative data
+ * (id, video durations, price). Items are matched to that annotation first, then
+ * fall back to the cached API payloads by, in order of reliability:
  *   1. media fingerprints (the 32-hex hash embedded in CDN file URLs)
  *   2. normalized caption text
  *   3. media count + price
@@ -152,9 +163,19 @@
     }
   });
 
-  // The page-world script tags message elements with their authoritative id as
-  // it discovers them (async, after Vue renders). Rescan when that happens so
-  // previously unmatched messages get their chips.
+  // Feed posts (timeline and profile feeds) use the same envelope and the same
+  // per-item shape as chat messages, so they feed the same cache.
+  document.addEventListener('ofc:posts', function (event) {
+    try {
+      handlePayload(event.detail && event.detail.payload);
+    } catch (e) {
+      /* ignore */
+    }
+  });
+
+  // The page-world script tags card elements with authoritative data as it
+  // discovers them (async, after Vue renders). Rescan when that happens so
+  // previously unmatched cards get their chips.
   document.addEventListener('ofc:dom', function () {
     scheduleScan();
   });
@@ -184,12 +205,17 @@
   // ---------------------------------------------------------------------------
   // 4. DOM scanning + matching.
   // ---------------------------------------------------------------------------
-  var MESSAGE_SELECTOR = '.b-chat__message';
-  var CAPTION_SELECTOR = '.m-editor-fs__default';
+
+  // Cards we process. Chat messages and feed posts share the same shape and the
+  // same `.content-icons` markup, so both are handled by one code path.
+  var CHAT_MESSAGE_SELECTOR = '.b-chat__message';
+  var POST_SELECTOR = '.b-post';
+  var CARD_SELECTOR = CHAT_MESSAGE_SELECTOR + ', ' + POST_SELECTOR;
+  var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
-  function findMessageNodes() {
-    var nodes = document.querySelectorAll(MESSAGE_SELECTOR);
+  function findCardNodes() {
+    var nodes = document.querySelectorAll(CARD_SELECTOR);
     if (nodes.length) return nodes;
     return document.querySelectorAll('[at-attr="chat_message"]');
   }
@@ -205,19 +231,24 @@
   }
 
   function domCaption(node) {
-    var el = node.querySelector(CAPTION_SELECTOR);
-    return el ? normalizeText(el.textContent) : '';
+    for (var i = 0; i < CAPTION_SELECTORS.length; i++) {
+      var el = node.querySelector(CAPTION_SELECTORS[i]);
+      if (el) {
+        var text = normalizeText(el.textContent);
+        if (text) return text;
+      }
+    }
+    return '';
   }
 
   function domMediaCount(node) {
-    var counter = node.querySelector('.b-purchase__list-item__count');
     // The first count in a purchase list is usually the media count.
     var counts = node.querySelectorAll('.b-purchase__list-item__count');
     if (counts.length) {
       var n = parseInt(String(counts[0].textContent).replace(/[^0-9]/g, ''), 10);
       if (!isNaN(n)) return n;
     }
-    return node.querySelectorAll('img').length > 0 ? null : null;
+    return null;
   }
 
   function domPrice(node) {
@@ -225,13 +256,52 @@
     return m ? parseFloat(m[1]) : null;
   }
 
+  /**
+   * Builds an entry directly from the data the page-world script annotated onto
+   * the element (see interceptor.js). This is the authoritative source: it is
+   * read straight from the app's own component props, so it works even for
+   * fully locked media and for posts rendered from the initial page payload with
+   * no matching API response.
+   */
+  function entryFromAnnotation(node) {
+    var raw = node.getAttribute('data-ofc-videos');
+    if (!raw) return null;
+    var durations;
+    try {
+      durations = JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+    if (!Array.isArray(durations) || durations.length === 0) return null;
+
+    var idAttr = node.getAttribute('data-ofc-id');
+    var priceRaw = node.getAttribute('data-ofc-price');
+    var price = priceRaw != null ? Number(priceRaw) : 0;
+    if (!(price > 0)) price = 0;
+
+    return {
+      id: idAttr != null && idAttr !== '' ? idAttr : null,
+      price: price,
+      isFree: node.getAttribute('data-ofc-free') === '1' || price <= 0,
+      mediaCount: durations.length,
+      videos: durations.map(function (d) {
+        return { id: null, duration: Number(d) };
+      }),
+      hashes: new Set(),
+      text: '',
+    };
+  }
+
   function resolveEntry(node) {
-    // 0. Authoritative id annotated by the page-world script from the app's own
-    //    component data (see interceptor.js). This is the most reliable link and
-    //    is the only one that works for fully locked media, where the DOM offers
-    //    no hash, no caption and a misleading visible media count.
+    // 0. Authoritative data annotated by the page-world script from the app's
+    //    own component data (see interceptor.js). This is the most reliable
+    //    source and is the only one that works for fully locked media, where the
+    //    DOM offers no hash, no caption and a misleading visible media count.
+    var annotated = entryFromAnnotation(node);
+    if (annotated) return annotated;
+
+    // 1. cached id (from an API payload) - covers the same id space.
     var idAttr =
-      node.getAttribute('data-ofc-message-id') ||
       node.getAttribute('data-message-id') ||
       node.getAttribute('data-id') ||
       node.getAttribute('data-messageid');
@@ -241,7 +311,7 @@
       if (byId.has(idAttr)) return byId.get(idAttr);
     }
 
-    // 1. media-hash overlap
+    // 2. media-hash overlap
     var hashes = domHashes(node);
     if (hashes.size) {
       var hit = null;
@@ -251,11 +321,11 @@
       if (hit) return hit;
     }
 
-    // 2. caption text
+    // 3. caption text
     var text = domCaption(node);
     if (text && byText.has(text)) return byText.get(text);
 
-    // 3. media count + price
+    // 4. media count + price
     var count = domMediaCount(node);
     var price = domPrice(node);
     if (count != null) {
@@ -344,51 +414,111 @@
     return null;
   }
 
-  function processMessage(node) {
+  /**
+   * Returns the element the injected chips should be appended to.
+   *
+   * Native chat messages and *paid* posts already render a `.content-icons`
+   * block holding the site's own media and price counters; we reuse it so the
+   * injected info lands exactly where onlyfans.com puts its own. *Free* posts
+   * render no such block, so we create one and insert it straight after the
+   * media grid, mirroring where the native block sits in paid posts.
+   */
+  function ensureChipContainer(node) {
+    var native = node.querySelector(CONTENT_ICONS_SELECTOR);
+    if (native) return native;
+
+    // Reuse the container we created on an earlier pass, if still attached.
+    var existing = node.querySelector('.ofc-chips');
+    if (existing && existing.parentNode) return existing;
+
+    var media =
+      node.querySelector('.b-post-media-holder') ||
+      node.querySelector('.b-chat__message__media-wrapper') ||
+      node.querySelector('.post_media');
+    if (!media || !media.parentNode) return null;
+
+    var container = document.createElement('div');
+    container.className = 'ofc-chips';
+    media.parentNode.insertBefore(container, media.nextSibling);
+    return container;
+  }
+
+  /** Removes any chips we injected into a card (used before a rebuild). */
+  function clearInjected(node) {
+    var injected = node.querySelectorAll('.ofc-item, .ofc-group, .ofc-chips');
+    for (var i = 0; i < injected.length; i++) {
+      if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
+    }
+    var marked = node.querySelectorAll('.ofc-content-icons');
+    for (var j = 0; j < marked.length; j++) {
+      marked[j].classList.remove('ofc-content-icons');
+    }
+  }
+
+  /**
+   * Processes a single card - a chat message or a feed post.
+   *
+   * Vue recycles card elements as feeds virtualise, so the same node can later
+   * represent different content. We therefore compute a signature for what we
+   * rendered and rebuild (rather than only inject once) whenever it changes, and
+   * clear the chips entirely when the card no longer qualifies.
+   */
+  function processCard(node) {
     var entry = resolveEntry(node);
-    if (!entry || entry.videos.length < 2) return;
+    var qualifies = !!entry && entry.videos.length >= 2;
+
+    var signature = qualifies
+      ? String(entry.id) +
+        '|' +
+        entry.videos
+          .map(function (v) {
+            return v.duration;
+          })
+          .join(',') +
+        '|' +
+        (entry.price > 0 ? entry.price : '') +
+        '|' +
+        (entry.isFree ? '1' : '0')
+      : '';
+
+    // Already rendered for exactly this content - nothing to do.
+    if (node.getAttribute('data-ofc-rendered') === signature) return;
+
+    // Drop whatever we rendered last time before rebuilding (or before leaving
+    // the card alone when it no longer qualifies).
+    clearInjected(node);
+
+    var contentIcons = qualifies ? ensureChipContainer(node) : null;
+    if (!qualifies || !contentIcons) {
+      node.setAttribute('data-ofc-rendered', signature);
+      return;
+    }
 
     var totalSeconds = entry.videos.reduce(function (sum, v) {
       return sum + v.duration;
     }, 0);
 
-    // Inject into the message's native "content-icons" block so the info sits
-    // alongside the site's own media/price counters.
-    var contentIcons = node.querySelector(CONTENT_ICONS_SELECTOR);
-    if (!contentIcons) return;
-
     // The site's own .b-purchase__list carries `g-text-ellipsis`
     // (overflow:hidden + nowrap + ellipsis). Adding many durations there would
-    // silently clip the extras, so the durations and the price-per-minute item
-    // live in their own wrapping group (.ofc-group) that is a sibling inside the
-    // same .content-icons block. Keeping every injected item in a single
-    // left-aligned container makes them line up flush with the native counters
-    // instead of being pushed to a new row with a stray left margin.
+    // silently clip the extras, so the durations live in their own wrapping
+    // group (.ofc-group) that is a sibling inside the same .content-icons block.
+    // Keeping every injected item in a single left-aligned container makes them
+    // line up flush with the native counters instead of being pushed to a new
+    // row with a stray left margin.
     contentIcons.classList.add('ofc-content-icons');
 
-    var group = contentIcons.querySelector('.ofc-group');
-    if (!group) {
-      group = document.createElement('ul');
-      group.className = 'ofc-group';
-      contentIcons.appendChild(group);
-    }
+    var group = document.createElement('ul');
+    group.className = 'ofc-group';
+    buildDurationItems(entry.videos).forEach(function (li) {
+      li.classList.add('ofc-item--duration');
+      group.appendChild(li);
+    });
+    contentIcons.appendChild(group);
 
-    if (!group.querySelector('.ofc-item--duration')) {
-      buildDurationItems(entry.videos).forEach(function (li) {
-        li.classList.add('ofc-item--duration');
-        group.appendChild(li);
-      });
-    }
-
-    // Price-per-minute item (paid messages only). It is inserted directly into
+    // Price-per-minute item (paid content only). It is inserted directly into
     // the native purchase list, immediately after the video-count item, so the
-    // chip always renders right next to the number of videos on the same row
-    // regardless of how many per-video duration chips precede it.
-    if (
-      !entry.isFree &&
-      entry.price > 0 &&
-      !contentIcons.querySelector('.ofc-item--price')
-    ) {
+    // chip always renders right next to the number of videos on the same row.
+    if (!entry.isFree && entry.price > 0) {
       var priceItem = buildPriceItem(
         entry.price,
         totalSeconds,
@@ -408,7 +538,7 @@
       }
     }
 
-    node.setAttribute('data-ofc-done', '1');
+    node.setAttribute('data-ofc-rendered', signature);
   }
 
   // ---------------------------------------------------------------------------
@@ -425,10 +555,10 @@
   }
 
   function scan() {
-    var nodes = findMessageNodes();
+    var nodes = findCardNodes();
     for (var i = 0; i < nodes.length; i++) {
       try {
-        processMessage(nodes[i]);
+        processCard(nodes[i]);
       } catch (e) {
         /* keep scanning */
       }
@@ -441,7 +571,8 @@
       node.nodeType === 1 &&
       node.classList &&
       (node.classList.contains('ofc-item') ||
-        node.classList.contains('ofc-group'))
+        node.classList.contains('ofc-group') ||
+        node.classList.contains('ofc-chips'))
     );
   }
 
@@ -457,7 +588,7 @@
         }
       }
     }
-    if (sawRelevantAdd && document.querySelector(MESSAGE_SELECTOR)) scheduleScan();
+    if (sawRelevantAdd && document.querySelector(CARD_SELECTOR)) scheduleScan();
   });
 
   function start() {

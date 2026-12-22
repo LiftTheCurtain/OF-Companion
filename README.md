@@ -1,10 +1,10 @@
 # OnlyFans Companion
 
 A browser extension for Chrome and Firefox that adds information onlyfans.com
-does not show for messages with **multiple** videos:
+does not show for chat messages and feed posts with **multiple** videos:
 
-- the duration of **each** video in a message
-- the **price per minute** across all videos in a message
+- the duration of **each** video in the message or post
+- the **price per minute** across all videos
 
 The added information is embedded into the page so it looks like it was
 rendered by onlyfans.com itself.
@@ -19,10 +19,15 @@ The extension never issues its own API requests. Instead:
 
 1. A tiny page-world script (`interceptor.js`) wraps `fetch` and
    `XMLHttpRequest` and broadcasts responses from the chat messages endpoint
-   (`/api2/v2/chats/{id}/messages`) via a `CustomEvent`.
+   (`/api2/v2/chats/{id}/messages`) and the posts endpoint
+   (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`) via a `CustomEvent`. It also
+   reads the per-video durations straight from the page's own component data, so
+   even fully locked media and posts rendered from the initial page payload are
+   covered.
 2. The content script (`content.js`) caches the durations and prices from those
    responses and injects the duration chips and the price-per-minute chip into
-   the matching message elements, re-applying them as the SPA re-renders.
+   the matching chat message or post elements, re-applying them as the SPA
+   re-renders.
 
 Because the extension observes the site's own requests, it stays in sync with
 what is displayed and does not need to compute any signed request headers.
@@ -80,6 +85,7 @@ dist/of-companion-firefox.zip   # Firefox
 
 ## Testing
 
-Sign in at onlyfans.com and open a chat that contains a message with multiple
-videos. Each video should show a `m:ss` duration chip and, for paid messages, a
-`$X.XX/min` chip next to the price.
+Sign in at onlyfans.com, then open either a chat containing a message with
+multiple videos, or a feed post with multiple videos. Each video should show an
+`m:ss` duration chip and, for paid content, a `$X.XX/min` chip next to the
+video count.
