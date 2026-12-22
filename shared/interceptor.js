@@ -161,6 +161,7 @@
   var VIDEOS_ATTR = 'data-ofc-videos';
   var PRICE_ATTR = 'data-ofc-price';
   var FREE_ATTR = 'data-ofc-free';
+  var DOWNLOADS_ATTR = 'data-ofc-downloads';
 
   var LAST_ATTR = 'data-ofc-last';
 
@@ -207,6 +208,65 @@
   }
 
   /**
+   * Extracts, for every *viewable* attachment, a directly downloadable URL plus
+   * a filename. Locked media (canView false / null url) is skipped, because the
+   * CDN gives us nothing to fetch for it.
+   *
+   * Videos prefer the 720p rendition and fall back to 240p, then to the raw
+   * `full` file. Photos use `full` (falling back to `preview`).
+   */
+  function downloadableMedia(content) {
+    var media = Array.isArray(content && content.media) ? content.media : [];
+    var out = [];
+    for (var i = 0; i < media.length; i++) {
+      var m = media[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.canView === false) continue;
+
+      var files = m.files || {};
+      var url = null;
+      var ext = null;
+
+      if (m.type === 'video') {
+        var sources = m.videoSources || {};
+        url = sources['720'] || sources['240'] || (files.full && files.full.url) || null;
+        ext = 'mp4';
+      } else {
+        var full = files.full || {};
+        var preview = files.preview || {};
+        url = full.url || preview.url || null;
+        if (typeof url === 'string') {
+          var match = /\.([a-z0-9]+)(?:\?|$)/i.exec(url);
+          ext = match ? match[1].toLowerCase() : 'jpg';
+        }
+      }
+
+      if (typeof url !== 'string' || !url) continue;
+
+      out.push({
+        id: m.id != null ? m.id : null,
+        type: m.type || 'file',
+        url: url,
+        ext: ext || 'bin',
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Builds a `signal` for downloadable media, so the content script can tell at
+   * a glance whether anything changed without parsing the whole list every pass.
+   */
+  function downloadsSignature(list) {
+    if (!list.length) return '';
+    return list
+      .map(function (d) {
+        return d.id + ':' + d.type;
+      })
+      .join(',');
+  }
+
+  /**
    * Reads a card's component data and writes it onto the element as attributes.
    *
    * This runs on every scan pass rather than once, because Vue recycles DOM
@@ -221,7 +281,8 @@
     if (!content) return false;
 
     var durations = videoDurations(content);
-    if (!durations.length) return false;
+    var downloads = downloadableMedia(content);
+    if (!durations.length && !downloads.length) return false;
 
     var price = Number(content.price);
     var isFree = content.isFree === true || !(price > 0);
@@ -232,13 +293,20 @@
       '|' +
       (price > 0 ? price : '') +
       '|' +
-      (isFree ? '1' : '0');
+      (isFree ? '1' : '0') +
+      '|' +
+      downloadsSignature(downloads);
 
     // Nothing changed since the last pass - leave the DOM untouched.
     if (node.getAttribute(LAST_ATTR) === signature) return false;
 
     if (content.id != null) node.setAttribute(ID_ATTR, String(content.id));
     node.setAttribute(VIDEOS_ATTR, JSON.stringify(durations));
+    if (downloads.length) {
+      node.setAttribute(DOWNLOADS_ATTR, JSON.stringify(downloads));
+    } else {
+      node.removeAttribute(DOWNLOADS_ATTR);
+    }
     if (price > 0) {
       node.setAttribute(PRICE_ATTR, String(price));
     } else {
@@ -297,4 +365,111 @@
   } else {
     startAnnotating();
   }
+
+  // ---------------------------------------------------------------------------
+  // Download bridge
+  //
+  // The signed CDN URLs are served with CORS that trusts the onlyfans.com
+  // origin, which is exactly what this page-world script runs as. The isolated
+  // content script has no host permission for the CDN, so instead of fetching
+  // there we fetch here, turn each response into a blob and hand the browser a
+  // synthetic <a download> click. That needs no extra permissions and keeps the
+  // cookies off the CDN request (the signature already authorizes it).
+  // ---------------------------------------------------------------------------
+  var DOWNLOAD_EVENT = 'ofc:download';
+  var PROGRESS_EVENT = 'ofc:download-progress';
+
+  function reportProgress(detail) {
+    dispatch(PROGRESS_EVENT, detail);
+  }
+
+  /** Builds a safe filename, avoiding anything the filesystem would reject. */
+  function safeFilename(name, fallback) {
+    var cleaned = String(name || '')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || fallback;
+  }
+
+  function saveBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    (document.body || document.documentElement).appendChild(a);
+    a.click();
+    // Give the browser a moment to start the save before revoking the URL.
+    setTimeout(function () {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 60000);
+  }
+
+  async function runDownloads(batchId, items) {
+    var total = items.length;
+    var saved = 0;
+    var failed = 0;
+
+    for (var i = 0; i < total; i++) {
+      var item = items[i] || {};
+      var filename = safeFilename(item.filename, 'onlyfans-media-' + (i + 1));
+      try {
+        reportProgress({
+          batchId: batchId,
+          phase: 'start',
+          index: i,
+          total: total,
+          filename: filename,
+        });
+
+        var response = await originalFetch.call(window, item.url, {
+          mode: 'cors',
+          credentials: 'omit',
+        });
+        if (!response || !response.ok) {
+          throw new Error('HTTP ' + (response ? response.status : '0'));
+        }
+        var blob = await response.blob();
+        saveBlob(blob, filename);
+        saved++;
+        reportProgress({
+          batchId: batchId,
+          phase: 'item-done',
+          index: i,
+          total: total,
+          saved: saved,
+          failed: failed,
+        });
+      } catch (e) {
+        failed++;
+        reportProgress({
+          batchId: batchId,
+          phase: 'item-error',
+          index: i,
+          total: total,
+          saved: saved,
+          failed: failed,
+          message: String((e && e.message) || e),
+        });
+      }
+    }
+
+    reportProgress({
+      batchId: batchId,
+      phase: 'done',
+      total: total,
+      saved: saved,
+      failed: failed,
+    });
+  }
+
+  document.addEventListener(DOWNLOAD_EVENT, function (event) {
+    var detail = event && event.detail;
+    if (!detail || !Array.isArray(detail.items) || !detail.items.length) return;
+    // Fire and forget; progress is reported back through PROGRESS_EVENT.
+    runDownloads(String(detail.batchId || Date.now()), detail.items);
+  });
 })();

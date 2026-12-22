@@ -70,3 +70,32 @@
 .ofc-chips .ofc-group {
   flex: 1 1 auto;
 }
+
+/* ---------------------------------------------------------------------------
+   Download button.
+
+   The button itself borrows onlyfans.com's own `g-btn m-rounded m-uppercase
+   m-block mt-1` classes, so its colour, pill radius and typography match the
+   native unlock button exactly. Only behaviour the site has no class for is
+   styled here (disabled/progress state, cursor, and the fallback row used when
+   a card has no native .b-subscribe-block to sit above).
+   --------------------------------------------------------------------------- */
+.ofc-download-btn {
+  cursor: pointer;
+}
+
+.ofc-download-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+/* Fallback placement for free / already-unlocked cards: mirror the native
+   counters' horizontal padding so the button lines up with them. */
+.ofc-download-row {
+  padding: 8px 12px 0;
+}
+
+.ofc-download-row .ofc-download-btn {
+  margin-top: 0;
+}
+

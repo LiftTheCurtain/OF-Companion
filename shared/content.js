@@ -10,6 +10,8 @@
  *     videos:
  *       - a row of per-video duration chips when there are 2+ videos
  *       - a price-per-minute chip next to the video count for any paid content
+ *     and, for any card with viewable attachments, a "Download all" button
+ *     styled like the site's own primary button.
  *     styled to look native to onlyfans.com.
  *
  * Chat messages and feed posts share the same data shape and the same
@@ -112,6 +114,50 @@
     return set;
   }
 
+  /**
+   * Extracts, for every viewable attachment, a directly downloadable URL and a
+   * file extension. Mirrors the page-world extractor in interceptor.js (the two
+   * worlds cannot share code, so the logic is kept in sync by hand).
+   * Locked media (canView false, null url) is skipped.
+   */
+  function downloadsFromMedia(media) {
+    var list = Array.isArray(media) ? media : [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.canView === false) continue;
+
+      var files = m.files || {};
+      var url = null;
+      var ext = null;
+
+      if (m.type === 'video') {
+        var sources = m.videoSources || {};
+        url =
+          sources['720'] || sources['240'] || (files.full && files.full.url) || null;
+        ext = 'mp4';
+      } else {
+        var full = files.full || {};
+        var preview = files.preview || {};
+        url = full.url || preview.url || null;
+        if (typeof url === 'string') {
+          var match = /\.([a-z0-9]+)(?:\?|$)/i.exec(url);
+          ext = match ? match[1].toLowerCase() : 'jpg';
+        }
+      }
+
+      if (typeof url !== 'string' || !url) continue;
+      out.push({
+        id: m.id != null ? m.id : null,
+        type: m.type || 'file',
+        url: url,
+        ext: ext || 'bin',
+      });
+    }
+    return out;
+  }
+
   function indexMessage(message) {
     if (!message || typeof message !== 'object') return;
     var media = Array.isArray(message.media) ? message.media : [];
@@ -123,7 +169,8 @@
         return { id: m.id, duration: Number(m.duration) };
       });
 
-    if (videos.length === 0) return;
+    var downloads = downloadsFromMedia(media);
+    if (videos.length === 0 && downloads.length === 0) return;
 
     var entry = {
       id: message.id != null ? message.id : null,
@@ -131,6 +178,7 @@
       isFree: !!message.isFree,
       mediaCount: Number(message.mediaCount) || media.length,
       videos: videos,
+      downloads: downloads,
       hashes: hashesFromMessage(message),
       text: normalizeText(message.text),
     };
@@ -178,6 +226,50 @@
   // previously unmatched cards get their chips.
   document.addEventListener('ofc:dom', function () {
     scheduleScan();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2b. Download batches.
+  //
+  // The actual fetching happens in the page world (see interceptor.js); here we
+  // only track in-flight batches so each button can show progress and then
+  // report the outcome. Keyed by the batch id we generated on click.
+  // ---------------------------------------------------------------------------
+  var activeBatches = Object.create(null);
+
+  document.addEventListener('ofc:download-progress', function (event) {
+    var detail = event && event.detail;
+    if (!detail || !detail.batchId) return;
+    var batch = activeBatches[detail.batchId];
+    if (!batch || !batch.button) return;
+
+    var button = batch.button;
+    if (detail.phase === 'done') {
+      delete activeBatches[detail.batchId];
+      button.disabled = false;
+      if (detail.failed > 0) {
+        button.textContent = 'Downloaded ' + detail.saved + ', failed ' + detail.failed;
+      } else {
+        button.textContent = detail.saved > 1 ? 'Downloaded all' : 'Downloaded';
+      }
+      // Restore the normal label shortly after, so the button stays usable.
+      setTimeout(function () {
+        if (button.isConnected && !activeBatches[detail.batchId]) {
+          button.textContent = downloadLabel(batch.total);
+        }
+      }, 4000);
+      return;
+    }
+
+    if (detail.phase === 'item-done' || detail.phase === 'item-error') {
+      var processed = (detail.saved || 0) + (detail.failed || 0);
+      button.textContent = 'Downloading ' + processed + '/' + detail.total + '…';
+      return;
+    }
+
+    if (detail.phase === 'start') {
+      button.textContent = 'Downloading ' + detail.index + '/' + detail.total + '…';
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -265,14 +357,30 @@
    */
   function entryFromAnnotation(node) {
     var raw = node.getAttribute('data-ofc-videos');
-    if (!raw) return null;
-    var durations;
-    try {
-      durations = JSON.parse(raw);
-    } catch (e) {
-      return null;
+    var rawDownloads = node.getAttribute('data-ofc-downloads');
+    if (!raw && !rawDownloads) return null;
+
+    var durations = [];
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) durations = parsed;
+      } catch (e) {
+        durations = [];
+      }
     }
-    if (!Array.isArray(durations) || durations.length === 0) return null;
+
+    var downloads = [];
+    if (rawDownloads) {
+      try {
+        var parsedDownloads = JSON.parse(rawDownloads);
+        if (Array.isArray(parsedDownloads)) downloads = parsedDownloads;
+      } catch (e) {
+        downloads = [];
+      }
+    }
+
+    if (!durations.length && !downloads.length) return null;
 
     var idAttr = node.getAttribute('data-ofc-id');
     var priceRaw = node.getAttribute('data-ofc-price');
@@ -287,6 +395,7 @@
       videos: durations.map(function (d) {
         return { id: null, duration: Number(d) };
       }),
+      downloads: downloads,
       hashes: new Set(),
       text: '',
     };
@@ -443,9 +552,11 @@
     return container;
   }
 
-  /** Removes any chips we injected into a card (used before a rebuild). */
+  /** Removes any chips or buttons we injected into a card (before a rebuild). */
   function clearInjected(node) {
-    var injected = node.querySelectorAll('.ofc-item, .ofc-group, .ofc-chips');
+    var injected = node.querySelectorAll(
+      '.ofc-item, .ofc-group, .ofc-chips, .ofc-download-btn, .ofc-download-row'
+    );
     for (var i = 0; i < injected.length; i++) {
       if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
     }
@@ -466,7 +577,7 @@
   function processCard(node) {
     var entry = resolveEntry(node);
 
-    // A card qualifies when we have something useful to show:
+    // A card qualifies for chips when we have something useful to show:
     //  - 2+ videos: per-video duration chips (the native UI only shows the
     //    count, so the individual durations are missing).
     //  - 1+ videos in paid content: a price-per-minute chip. Native UI shows a
@@ -477,19 +588,29 @@
       !!entry && entry.videos.length >= 1 && !entry.isFree && entry.price > 0;
     var qualifies = hasMultipleVideos || hasPricePerMinute;
 
-    var signature = qualifies
-      ? String(entry.id) +
-        '|' +
-        entry.videos
-          .map(function (v) {
-            return v.duration;
-          })
-          .join(',') +
-        '|' +
-        (entry.price > 0 ? entry.price : '') +
-        '|' +
-        (entry.isFree ? '1' : '0')
-      : '';
+    // Downloading is independent of the chips: any card with viewable
+    // attachments can offer the button, even a single free photo.
+    var downloads = entry && Array.isArray(entry.downloads) ? entry.downloads : [];
+    var canDownload = downloads.length > 0;
+
+    var signature =
+      qualifies || canDownload
+        ? String(entry.id) +
+          '|' +
+          entry.videos
+            .map(function (v) {
+              return v.duration;
+            })
+            .join(',') +
+          '|' +
+          (entry.price > 0 ? entry.price : '') +
+          '|' +
+          (entry.isFree ? '1' : '0') +
+          '|' +
+          downloads.length +
+          ':' +
+          entry.id
+        : '';
 
     // Already rendered for exactly this content - nothing to do.
     if (node.getAttribute('data-ofc-rendered') === signature) return;
@@ -498,12 +619,25 @@
     // the card alone when it no longer qualifies).
     clearInjected(node);
 
-    var contentIcons = qualifies ? ensureChipContainer(node) : null;
-    if (!qualifies || !contentIcons) {
+    if (!qualifies && !canDownload) {
       node.setAttribute('data-ofc-rendered', signature);
       return;
     }
 
+    if (canDownload) renderDownloadButton(node, entry);
+
+    if (qualifies) {
+      var contentIcons = ensureChipContainer(node);
+      if (contentIcons) {
+        renderChips(node, entry, contentIcons, hasMultipleVideos, hasPricePerMinute);
+      }
+    }
+
+    node.setAttribute('data-ofc-rendered', signature);
+  }
+
+  /** Injects the duration and price-per-minute chips into a card. */
+  function renderChips(node, entry, contentIcons, hasMultipleVideos, hasPricePerMinute) {
     var totalSeconds = entry.videos.reduce(function (sum, v) {
       return sum + v.duration;
     }, 0);
@@ -555,8 +689,92 @@
         }
       }
     }
+  }
 
-    node.setAttribute('data-ofc-rendered', signature);
+  /**
+   * Builds and places the "Download all" button.
+   *
+   * Placement mirrors the native unlock button: when the card is paid and locked
+   * there is a `.b-subscribe-block` whose own primary button we sit directly
+   * above. Otherwise (free or already unlocked) there is no such block, so the
+   * button goes straight after the media grid / counters.
+   */
+  function renderDownloadButton(node, entry) {
+    var downloads = entry.downloads;
+    var existing = node.querySelector('.ofc-download-btn');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+    var button = document.createElement('button');
+    button.type = 'button';
+    // Reuse onlyfans.com's own classes so the button is pixel-identical to the
+    // native primary button (same brand colour, pill radius, uppercase text).
+    button.className =
+      'g-btn m-rounded m-uppercase m-block mt-1 ofc-download-btn';
+    button.textContent = downloadLabel(downloads.length);
+    button.addEventListener('click', function () {
+      startDownload(node, button, entry);
+    });
+
+    var subscribeBlock = node.querySelector('.b-subscribe-block');
+    var nativeBtn = subscribeBlock
+      ? subscribeBlock.querySelector('.post-subscribe-btn')
+      : null;
+    if (nativeBtn && nativeBtn.parentNode) {
+      // Directly above the unlock button, as requested.
+      nativeBtn.parentNode.insertBefore(button, nativeBtn);
+      return;
+    }
+
+    if (subscribeBlock) {
+      subscribeBlock.appendChild(button);
+      return;
+    }
+
+    var anchor =
+      node.querySelector('.ofc-chips') ||
+      node.querySelector(CONTENT_ICONS_SELECTOR) ||
+      node.querySelector('.b-post-media-holder') ||
+      node.querySelector('.b-chat__message__media-wrapper');
+    if (!anchor) return;
+
+    var container = document.createElement('div');
+    container.className = 'ofc-download-row';
+    container.appendChild(button);
+    anchor.parentNode.insertBefore(container, anchor.nextSibling);
+  }
+
+  /** "Download all (3)" / "Download all", so the count is always visible. */
+  function downloadLabel(count) {
+    return count > 1 ? 'Download all (' + count + ')' : 'Download';
+  }
+
+  /** Kicks off a batch download through the page-world bridge. */
+  function startDownload(node, button, entry) {
+    var downloads = entry.downloads;
+    if (!downloads.length) return;
+
+    var batchId = 'ofc-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+    var base = filenameBase(entry);
+    var items = downloads.map(function (d, index) {
+      return {
+        url: d.url,
+        filename: base + '-' + String(index + 1).padStart(2, '0') + '.' + d.ext,
+      };
+    });
+
+    activeBatches[batchId] = { button: button, total: items.length };
+    button.disabled = true;
+    button.textContent = 'Downloading 0/' + items.length + '…';
+
+    document.dispatchEvent(
+      new CustomEvent('ofc:download', { detail: { batchId: batchId, items: items } })
+    );
+  }
+
+  /** A short, human-readable base filename, e.g. "ofc-12616134430038". */
+  function filenameBase(entry) {
+    var id = entry.id != null && entry.id !== '' ? String(entry.id) : 'media';
+    return 'ofc-' + id.replace(/[^a-z0-9]/gi, '').slice(0, 24);
   }
 
   // ---------------------------------------------------------------------------
@@ -590,7 +808,9 @@
       node.classList &&
       (node.classList.contains('ofc-item') ||
         node.classList.contains('ofc-group') ||
-        node.classList.contains('ofc-chips'))
+        node.classList.contains('ofc-chips') ||
+        node.classList.contains('ofc-download-btn') ||
+        node.classList.contains('ofc-download-row'))
     );
   }
 

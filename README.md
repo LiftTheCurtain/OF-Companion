@@ -1,11 +1,13 @@
 # OnlyFans Companion
 
 A browser extension for Chrome and Firefox that adds information onlyfans.com
-does not show for chat messages and feed posts that contain videos:
+does not show for chat messages and feed posts that contain videos, and lets you
+download their attachments:
 
 - the duration of **each** video when a message or post has **multiple** videos
 - the **price per minute** across all videos, for **any** paid message or post
   (including ones with a single video)
+- a **Download all** button that saves every viewable photo and video
 
 The added information is embedded into the page so it looks like it was
 rendered by onlyfans.com itself.
@@ -25,13 +27,21 @@ The extension never issues its own API requests. Instead:
    reads the per-video durations straight from the page's own component data, so
    even fully locked media and posts rendered from the initial page payload are
    covered.
-2. The content script (`content.js`) caches the durations and prices from those
-   responses and injects the duration chips and the price-per-minute chip into
-   the matching chat message or post elements, re-applying them as the SPA
-   re-renders.
+2. The content script (`content.js`) caches the durations, prices and
+   downloadable media URLs from those responses and injects the duration chips,
+   the price-per-minute chip and the **Download all** button into the matching
+   chat message or post elements, re-applying them as the SPA re-renders.
+3. Downloads are carried out in the page world: the CDN serves its signed media
+   URLs with CORS that trusts the onlyfans.com origin, so the page-world script
+   fetches each attachment into a blob and triggers a synthetic download. No
+   extra browser permission is needed, and the CDN request is made without
+   cookies (the URL signature alone authorizes it).
 
 Because the extension observes the site's own requests, it stays in sync with
 what is displayed and does not need to compute any signed request headers.
+
+Only media the account can actually view is offered for download; locked
+attachments are skipped, since the CDN returns no URL for them.
 
 ## Project layout
 
@@ -89,4 +99,6 @@ dist/of-companion-firefox.zip   # Firefox
 Sign in at onlyfans.com, then open either a chat containing a message with
 videos, or a feed post with videos. Messages and posts with multiple videos
 should show an `m:ss` duration chip per video; paid content of any video count
-should show a `$X.XX/min` chip next to the video count.
+should show a `$X.XX/min` chip next to the video count. Any message or post with
+viewable attachments gets a **Download all** button, placed directly above the
+native unlock button (or after the media grid when there is no unlock button).
