@@ -379,6 +379,17 @@
   var DOWNLOAD_EVENT = 'ofc:download';
   var PROGRESS_EVENT = 'ofc:download-progress';
 
+  // A single file must not spin forever. Without these, a stalled CDN stream
+  // leaves the button frozen on 'Downloading 0/1...' with no way out, because
+  // `fetch` on a body that never closes never settles. We abort when nothing at
+  // all arrives for a while (`IDLE_TIMEOUT_MS`) or when a file takes absurdly
+  // long overall (`ITEM_TIMEOUT_MS`).
+  var IDLE_TIMEOUT_MS = 45000;
+  var ITEM_TIMEOUT_MS = 20 * 60 * 1000;
+  // How often byte progress is reported back, so long videos visibly move
+  // instead of appearing frozen.
+  var PROGRESS_THROTTLE_MS = 250;
+
   function reportProgress(detail) {
     dispatch(PROGRESS_EVENT, detail);
   }
@@ -390,6 +401,118 @@
       .replace(/\s+/g, ' ')
       .trim();
     return cleaned || fallback;
+  }
+
+  /** Builds an Error that marks a stalled download. */
+  function timeoutError() {
+    var e = new Error('Timed out - the download stalled');
+    e.name = 'TimeoutError';
+    return e;
+  }
+
+  /**
+   * Resolves/rejects with `promise`, but rejects after `ms`.
+   *
+   * Racing is what guarantees we always settle: relying on an abort signal
+   * alone is not enough, because a stalled body may never reject an in-flight
+   * `reader.read()` (and some responses ignore the signal entirely). Without
+   * this the button would sit on 'Downloading 0/1...' forever.
+   */
+  function raceTimeout(promise, ms, onTimeout) {
+    var timer;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        if (typeof onTimeout === 'function') onTimeout();
+        reject(timeoutError());
+      }, ms);
+    });
+    return Promise.race([promise, timeout]).then(
+      function (value) {
+        clearTimeout(timer);
+        return value;
+      },
+      function (err) {
+        clearTimeout(timer);
+        throw err;
+      }
+    );
+  }
+
+  /**
+   * Fetches `url` and resolves to a Blob, never hanging.
+   *
+   * `onProgress(received, total)` is called (throttled) while the body streams
+   * in, so the caller can surface progress for large files. `total` is 0 when
+   * the server sends no `Content-Length`. Every network step is bounded: the
+   * whole file by ITEM_TIMEOUT_MS and each quiet gap by IDLE_TIMEOUT_MS.
+   */
+  async function fetchToBlob(url, onProgress) {
+    var controller =
+      typeof AbortController === 'function' ? new AbortController() : null;
+    function abort() {
+      if (!controller) return;
+      try {
+        controller.abort();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+
+    try {
+      var response = await raceTimeout(
+        originalFetch.call(window, url, {
+          mode: 'cors',
+          credentials: 'omit',
+          signal: controller ? controller.signal : undefined,
+        }),
+        ITEM_TIMEOUT_MS,
+        abort
+      );
+      if (!response || !response.ok) {
+        throw new Error('HTTP ' + (response ? response.status : '0'));
+      }
+
+      // No streaming support: fall back to a plain blob(), still bounded.
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        return await raceTimeout(response.blob(), ITEM_TIMEOUT_MS, abort);
+      }
+
+      var total = Number(response.headers.get('content-length')) || 0;
+      var type = response.headers.get('content-type') || '';
+      var reader = response.body.getReader();
+      var chunks = [];
+      var received = 0;
+      var lastReport = 0;
+
+      try {
+        while (true) {
+          var step = await raceTimeout(reader.read(), IDLE_TIMEOUT_MS, abort);
+          if (step.done) break;
+          var value = step.value;
+          if (value && value.length) {
+            chunks.push(value);
+            received += value.length;
+            var now = Date.now();
+            if (onProgress && now - lastReport >= PROGRESS_THROTTLE_MS) {
+              lastReport = now;
+              onProgress(received, total);
+            }
+          }
+        }
+      } catch (e) {
+        // Release the stalled connection before propagating.
+        try {
+          reader.cancel();
+        } catch (cancelErr) {
+          /* ignore */
+        }
+        throw e;
+      }
+      if (onProgress) onProgress(received, total);
+      return new Blob(chunks, type ? { type: type } : undefined);
+    } finally {
+      abort();
+    }
   }
 
   function saveBlob(blob, filename) {
@@ -425,14 +548,18 @@
           filename: filename,
         });
 
-        var response = await originalFetch.call(window, item.url, {
-          mode: 'cors',
-          credentials: 'omit',
+        var blob = await fetchToBlob(item.url, function (received, size) {
+          reportProgress({
+            batchId: batchId,
+            phase: 'item-progress',
+            index: i,
+            total: total,
+            received: received,
+            size: size,
+            saved: saved,
+            failed: failed,
+          });
         });
-        if (!response || !response.ok) {
-          throw new Error('HTTP ' + (response ? response.status : '0'));
-        }
-        var blob = await response.blob();
         saveBlob(blob, filename);
         saved++;
         reportProgress({
@@ -445,6 +572,8 @@
         });
       } catch (e) {
         failed++;
+        var aborted =
+          e && (e.name === 'AbortError' || String(e.message || '').indexOf('abort') >= 0);
         reportProgress({
           batchId: batchId,
           phase: 'item-error',
@@ -452,7 +581,9 @@
           total: total,
           saved: saved,
           failed: failed,
-          message: String((e && e.message) || e),
+          message: aborted
+            ? 'Timed out - the download stalled'
+            : String((e && e.message) || e),
         });
       }
     }
@@ -469,7 +600,23 @@
   document.addEventListener(DOWNLOAD_EVENT, function (event) {
     var detail = event && event.detail;
     if (!detail || !Array.isArray(detail.items) || !detail.items.length) return;
-    // Fire and forget; progress is reported back through PROGRESS_EVENT.
-    runDownloads(String(detail.batchId || Date.now()), detail.items);
+    var batchId = String(detail.batchId || Date.now());
+    // Fire and forget; progress is reported back through PROGRESS_EVENT. Guard
+    // against an unexpected throw so the button can never be left spinning: a
+    // terminal 'done' event is always emitted for this batch.
+    Promise.resolve()
+      .then(function () {
+        return runDownloads(batchId, detail.items);
+      })
+      .catch(function (e) {
+        reportProgress({
+          batchId: batchId,
+          phase: 'done',
+          total: detail.items.length,
+          saved: 0,
+          failed: detail.items.length,
+          message: String((e && e.message) || e),
+        });
+      });
   });
 })();

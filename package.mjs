@@ -44,7 +44,8 @@ for (const { dir, zip } of targets) {
   }
   if (fs.existsSync(outFile)) fs.rmSync(outFile);
   // Zip the *contents* of the extension folder so manifest.json is at the root.
-  execFileSync('zip', ['-r', '-X', outFile, '.'], {
+  // Exclude OS metadata so it never ships inside the store packages.
+  execFileSync('zip', ['-r', '-X', outFile, '.', '-x', '.DS_Store', '-x', '*/.DS_Store'], {
     cwd: srcDir,
     stdio: 'inherit',
   });

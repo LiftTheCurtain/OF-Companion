@@ -237,15 +237,41 @@
   // ---------------------------------------------------------------------------
   var activeBatches = Object.create(null);
 
+  /** Restores a button to its resting label once a batch is finished. */
+  function finishButton(button, batch) {
+    button.disabled = false;
+    var base = downloadLabel(batch && batch.total ? batch.total : 1);
+    setTimeout(function () {
+      if (button.isConnected) button.textContent = base;
+    }, 4000);
+  }
+
+  /** Drops a batch, clears its timers and restores its button. */
+  function releaseButton(batchId, batch) {
+    if (!batch) return;
+    if (batch.ackTimer) clearTimeout(batch.ackTimer);
+    if (batch.watchdog) clearTimeout(batch.watchdog);
+    delete activeBatches[batchId];
+    finishButton(batch.button, batch);
+  }
+
   document.addEventListener('ofc:download-progress', function (event) {
     var detail = event && event.detail;
     if (!detail || !detail.batchId) return;
     var batch = activeBatches[detail.batchId];
     if (!batch || !batch.button) return;
 
+    // The page world answered, so the bridge is alive: cancel the ack watchdog.
+    batch.acked = true;
+    if (batch.ackTimer) {
+      clearTimeout(batch.ackTimer);
+      batch.ackTimer = null;
+    }
+
     var button = batch.button;
     if (detail.phase === 'done') {
       delete activeBatches[detail.batchId];
+      if (batch.watchdog) clearTimeout(batch.watchdog);
       button.disabled = false;
       if (detail.failed > 0) {
         button.textContent = 'Downloaded ' + detail.saved + ', failed ' + detail.failed;
@@ -261,6 +287,20 @@
       return;
     }
 
+    // Byte progress for the file currently downloading (large videos).
+    if (detail.phase === 'item-progress') {
+      var done = (detail.saved || 0) + (detail.failed || 0);
+      var label = 'Downloading ' + (done + 1) + '/' + detail.total;
+      if (detail.size > 0) {
+        var pct = Math.min(99, Math.round((detail.received / detail.size) * 100));
+        label += ' (' + pct + '%)';
+      } else if (detail.received > 0) {
+        label += ' (' + formatBytes(detail.received) + ')';
+      }
+      button.textContent = label + '…';
+      return;
+    }
+
     if (detail.phase === 'item-done' || detail.phase === 'item-error') {
       var processed = (detail.saved || 0) + (detail.failed || 0);
       button.textContent = 'Downloading ' + processed + '/' + detail.total + '…';
@@ -271,6 +311,17 @@
       button.textContent = 'Downloading ' + detail.index + '/' + detail.total + '…';
     }
   });
+
+  /**
+   * Human-readable byte size, so a large download that reports no
+   * Content-Length still shows forward motion.
+   */
+  function formatBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
 
   // ---------------------------------------------------------------------------
   // 3. Formatting helpers.
@@ -762,9 +813,33 @@
       };
     });
 
-    activeBatches[batchId] = { button: button, total: items.length };
+    activeBatches[batchId] = {
+      button: button,
+      total: items.length,
+      acked: false,
+      ackTimer: null,
+      watchdog: null,
+    };
     button.disabled = true;
     button.textContent = 'Downloading 0/' + items.length + '…';
+
+    // If the page world never acknowledges the request at all (bridge missing
+    // or the event was lost), re-enable the button so it cannot hang. Once the
+    // page world answers, this is cancelled and the per-file timeouts govern.
+    activeBatches[batchId].ackTimer = setTimeout(function () {
+      var batch = activeBatches[batchId];
+      if (!batch || batch.acked) return;
+      releaseButton(batchId, batch);
+      button.textContent = 'Download failed';
+      setTimeout(function () {
+        if (button.isConnected) button.textContent = downloadLabel(items.length);
+      }, 4000);
+    }, 15000);
+
+    // Absolute safety net for a batch that stops reporting entirely.
+    activeBatches[batchId].watchdog = setTimeout(function () {
+      releaseButton(batchId, activeBatches[batchId]);
+    }, 25 * 60 * 1000);
 
     document.dispatchEvent(
       new CustomEvent('ofc:download', { detail: { batchId: batchId, items: items } })
