@@ -90,9 +90,10 @@
 }
 
 /* Fallback placement for free / already-unlocked cards: mirror the native
-   counters' horizontal padding so the button lines up with them. */
+   counters' horizontal padding so the button lines up with them. The bottom
+   padding keeps a gap to the following message. */
 .ofc-download-row {
-  padding: 8px 12px 0;
+  padding: 8px 12px;
 }
 
 .ofc-download-row .ofc-download-btn {
