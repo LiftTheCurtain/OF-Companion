@@ -721,6 +721,11 @@
     var downloads = entry && Array.isArray(entry.downloads) ? entry.downloads : [];
     var canDownload = downloads.length > 0;
 
+    // The username is part of the signature so a name that only becomes known
+    // later (it is harvested from an API response the app fetches after the
+    // card first paints) rebuilds the card and its download button, instead of
+    // leaving filenames without a creator prefix.
+    var username = entry ? entry.username || '' : '';
     var signature =
       qualifies || canDownload
         ? String(entry.id) +
@@ -734,6 +739,8 @@
           (entry.price > 0 ? entry.price : '') +
           '|' +
           (entry.isFree ? '1' : '0') +
+          '|' +
+          username +
           '|' +
           downloads.length +
           ':' +
