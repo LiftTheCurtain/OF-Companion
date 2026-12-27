@@ -287,6 +287,7 @@
   var PRICE_ATTR = 'data-ofc-price';
   var FREE_ATTR = 'data-ofc-free';
   var DOWNLOADS_ATTR = 'data-ofc-downloads';
+  var DRM_ATTR = 'data-ofc-drm';
   var USERNAME_ATTR = 'data-ofc-username';
 
   var LAST_ATTR = 'data-ofc-last';
@@ -482,6 +483,39 @@
   }
 
   /**
+   * Counts attachments that are viewable but delivered only as DRM-protected
+   * adaptive streams (Widevine / PlayReady / FairPlay), i.e. `canView` is true
+   * yet there is no plain file URL to fetch - only a `files.drm` manifest.
+   *
+   * These cannot be downloaded by fetching a URL: the segments are CENC /
+   * SAMPLE-AES encrypted and the key is only handed out through a license
+   * exchange that a plain download must not perform. The content script uses
+   * this count to show an honest "DRM protected" note instead of silently
+   * offering nothing.
+   */
+  function drmOnlyMediaCount(content) {
+    var media = Array.isArray(content && content.media) ? content.media : [];
+    var count = 0;
+    for (var i = 0; i < media.length; i++) {
+      var m = media[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.canView === false) continue;
+      var files = m.files || {};
+      if (!files.drm) continue;
+
+      var hasPlainUrl = false;
+      if (m.type === 'video') {
+        var sources = m.videoSources || {};
+        hasPlainUrl = !!(sources['720'] || sources['240'] || (files.full && files.full.url));
+      } else {
+        hasPlainUrl = !!((files.full && files.full.url) || (files.preview && files.preview.url));
+      }
+      if (!hasPlainUrl) count++;
+    }
+    return count;
+  }
+
+  /**
    * Builds a `signal` for downloadable media, so the content script can tell at
    * a glance whether anything changed without parsing the whole list every pass.
    */
@@ -510,7 +544,11 @@
 
     var durations = videoDurations(content);
     var downloads = downloadableMedia(content);
-    if (!durations.length && !downloads.length) return false;
+    var drmOnly = drmOnlyMediaCount(content);
+    // A card is worth annotating when it has anything we can act on: video
+    // durations for the chips, a downloadable file, or DRM-only media that
+    // deserves an explicit "not downloadable" note.
+    if (!durations.length && !downloads.length && !drmOnly) return false;
 
     var username = resolveUsername(node, content, target);
     var price = Number(content.price);
@@ -526,7 +564,9 @@
       '|' +
       username +
       '|' +
-      downloadsSignature(downloads);
+      downloadsSignature(downloads) +
+      '|drm:' +
+      drmOnly;
 
     // Nothing changed since the last pass - leave the DOM untouched.
     if (node.getAttribute(LAST_ATTR) === signature) return false;
@@ -542,6 +582,11 @@
       node.setAttribute(DOWNLOADS_ATTR, JSON.stringify(downloads));
     } else {
       node.removeAttribute(DOWNLOADS_ATTR);
+    }
+    if (drmOnly > 0) {
+      node.setAttribute(DRM_ATTR, String(drmOnly));
+    } else {
+      node.removeAttribute(DRM_ATTR);
     }
     if (price > 0) {
       node.setAttribute(PRICE_ATTR, String(price));

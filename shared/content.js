@@ -470,7 +470,8 @@
   function entryFromAnnotation(node) {
     var raw = node.getAttribute('data-ofc-videos');
     var rawDownloads = node.getAttribute('data-ofc-downloads');
-    if (!raw && !rawDownloads) return null;
+    var drmOnly = Number(node.getAttribute('data-ofc-drm')) || 0;
+    if (!raw && !rawDownloads && !drmOnly) return null;
 
     var durations = [];
     if (raw) {
@@ -492,7 +493,7 @@
       }
     }
 
-    if (!durations.length && !downloads.length) return null;
+    if (!durations.length && !downloads.length && !drmOnly) return null;
 
     var idAttr = node.getAttribute('data-ofc-id');
     var priceRaw = node.getAttribute('data-ofc-price');
@@ -509,6 +510,7 @@
         return { id: null, duration: Number(d) };
       }),
       downloads: downloads,
+      drmOnly: drmOnly,
       hashes: new Set(),
       text: '',
     };
@@ -683,7 +685,7 @@
   /** Removes any chips or buttons we injected into a card (before a rebuild). */
   function clearInjected(node) {
     var injected = node.querySelectorAll(
-      '.ofc-item, .ofc-group, .ofc-chips, .ofc-download-btn, .ofc-download-row'
+      '.ofc-item, .ofc-group, .ofc-chips, .ofc-download-btn, .ofc-download-row, .ofc-drm-note'
     );
     for (var i = 0; i < injected.length; i++) {
       if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
@@ -721,13 +723,19 @@
     var downloads = entry && Array.isArray(entry.downloads) ? entry.downloads : [];
     var canDownload = downloads.length > 0;
 
+    // Media that is viewable but only delivered as a DRM-protected adaptive
+    // stream has no fetchable URL. We cannot offer a download for it, but we do
+    // surface an explicit note so its absence is explained rather than silent.
+    var drmOnly = entry && entry.drmOnly ? entry.drmOnly : 0;
+    var showDrmNote = drmOnly > 0;
+
     // The username is part of the signature so a name that only becomes known
     // later (it is harvested from an API response the app fetches after the
     // card first paints) rebuilds the card and its download button, instead of
     // leaving filenames without a creator prefix.
     var username = entry ? entry.username || '' : '';
     var signature =
-      qualifies || canDownload
+      qualifies || canDownload || showDrmNote
         ? String(entry.id) +
           '|' +
           entry.videos
@@ -743,6 +751,8 @@
           username +
           '|' +
           downloads.length +
+          '|drm:' +
+          drmOnly +
           ':' +
           entry.id
         : '';
@@ -754,12 +764,13 @@
     // the card alone when it no longer qualifies).
     clearInjected(node);
 
-    if (!qualifies && !canDownload) {
+    if (!qualifies && !canDownload && !showDrmNote) {
       node.setAttribute('data-ofc-rendered', signature);
       return;
     }
 
     if (canDownload) renderDownloadButton(node, entry);
+    if (showDrmNote) renderDrmNote(node, entry);
 
     if (qualifies) {
       var contentIcons = ensureChipContainer(node);
@@ -874,6 +885,75 @@
     var container = document.createElement('div');
     container.className = 'ofc-download-row';
     container.appendChild(button);
+    anchor.parentNode.insertBefore(container, anchor.nextSibling);
+  }
+
+  /**
+   * Explains, in place of a download button, why DRM-protected media cannot be
+   * downloaded.
+   *
+   * Some purchased or viewable attachments are delivered only as Widevine /
+   * PlayReady / FairPlay adaptive streams: they have no plain file URL, so a
+   * direct fetch-download is impossible (the key comes from a license exchange
+   * a download must not perform). Rather than silently offering nothing, we
+   * place a small, non-interactive note where the button would sit, so the
+   * absence is explained.
+   *
+   * Uses the same placement as the download button: above the native unlock
+   * button when there is a `.b-subscribe-block`, otherwise right after the
+   * media grid / counters.
+   */
+  function renderDrmNote(node, entry) {
+    var hasDownloads =
+      Array.isArray(entry.downloads) && entry.downloads.length > 0;
+    var note = document.createElement('div');
+    note.className = 'ofc-drm-note';
+    note.title =
+      entry.drmOnly +
+      (entry.drmOnly === 1 ? ' attachment is' : ' attachments are') +
+      ' DRM-protected (Widevine/PlayReady/FairPlay) and cannot be downloaded' +
+      ' directly.';
+    // When the card also has downloadable media, say how many items are
+    // excluded, so the note complements the button instead of contradicting it.
+    note.textContent = hasDownloads
+      ? entry.drmOnly +
+        (entry.drmOnly === 1 ? ' item is' : ' items are') +
+        ' DRM-protected \u00b7 cannot be downloaded'
+      : 'DRM protected \u00b7 cannot be downloaded';
+
+    var subscribeBlock = node.querySelector('.b-subscribe-block');
+    var nativeBtn = subscribeBlock
+      ? subscribeBlock.querySelector('.post-subscribe-btn')
+      : null;
+    if (nativeBtn && nativeBtn.parentNode) {
+      nativeBtn.parentNode.insertBefore(note, nativeBtn);
+      return;
+    }
+
+    if (subscribeBlock) {
+      subscribeBlock.appendChild(note);
+      return;
+    }
+
+    // When a download button was placed just above, share its row so the two
+    // lines sit together with a single, consistent gap instead of two padded
+    // rows stacked on top of each other.
+    var existingRow = node.querySelector('.ofc-download-row');
+    if (existingRow && existingRow.querySelector('.ofc-download-btn')) {
+      note.classList.add('ofc-drm-note--with-btn');
+      existingRow.appendChild(note);
+      return;
+    }
+
+    var anchor =
+      node.querySelector('.ofc-chips') ||
+      node.querySelector(CONTENT_ICONS_SELECTOR) ||
+      mediaAnchor(node);
+    if (!anchor) return;
+
+    var container = document.createElement('div');
+    container.className = 'ofc-download-row';
+    container.appendChild(note);
     anchor.parentNode.insertBefore(container, anchor.nextSibling);
   }
 
@@ -1005,6 +1085,7 @@
         node.classList.contains('ofc-group') ||
         node.classList.contains('ofc-chips') ||
         node.classList.contains('ofc-download-btn') ||
+        node.classList.contains('ofc-drm-note') ||
         node.classList.contains('ofc-download-row'))
     );
   }

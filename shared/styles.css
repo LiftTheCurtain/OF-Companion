@@ -100,3 +100,39 @@
   margin-top: 0;
 }
 
+/* ---------------------------------------------------------------------------
+   DRM-protected note.
+
+   Shown where the download button would be for media that is viewable but only
+   delivered as a DRM-protected adaptive stream (Widevine/PlayReady/FairPlay),
+   so its absence is explained instead of silent. Styled as a quiet, native-
+   looking hint rather than a button: same muted colour the site uses for its
+   own secondary counters, no background, no pointer.
+   --------------------------------------------------------------------------- */
+.ofc-drm-note {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #8a96a3;
+  cursor: default;
+  user-select: none;
+}
+
+/* When the note shares the download row with the button, tuck it just below
+   the button, centered, so it reads as the button's caption. */
+.ofc-download-row .ofc-drm-note--with-btn {
+  margin-top: 6px;
+  text-align: center;
+}
+
+.ofc-drm-note::before {
+  content: '\1F512'; /* padlock */
+  margin-right: 6px;
+  font-size: 11px;
+}
+
+/* Above the native unlock button the note needs its own breathing room. */
+.b-subscribe-block .ofc-drm-note {
+  margin-bottom: 8px;
+}
+
