@@ -8,6 +8,8 @@ download their attachments:
 - the **price per minute** across all videos, for **any** paid message or post
   (including ones with a single video)
 - a **Download all** button that saves every viewable photo and video
+- an explicit **DRM protected** note on any attachment that cannot be downloaded
+  because it is delivered as a DRM-protected stream
 
 The added information is embedded into the page so it looks like it was
 rendered by onlyfans.com itself.
@@ -26,11 +28,13 @@ The extension never issues its own API requests. Instead:
    (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`) via a `CustomEvent`. It also
    reads the per-video durations straight from the page's own component data, so
    even fully locked media and posts rendered from the initial page payload are
-   covered.
+   covered. The same pass counts any viewable media that is DRM-protected and
+   has no plain URL (see [DRM-protected media](#drm-protected-media)).
 2. The content script (`content.js`) caches the durations, prices and
    downloadable media URLs from those responses and injects the duration chips,
-   the price-per-minute chip and the **Download all** button into the matching
-   chat message or post elements, re-applying them as the SPA re-renders.
+   the price-per-minute chip, the **Download all** button and the DRM note into
+   the matching chat message or post elements, re-applying them as the SPA
+   re-renders.
 3. Downloads are carried out in the page world: the CDN serves its signed media
    URLs with CORS that trusts the onlyfans.com origin, so the page-world script
    fetches each attachment into a blob and triggers a synthetic download. No
@@ -42,6 +46,27 @@ what is displayed and does not need to compute any signed request headers.
 
 Only media the account can actually view is offered for download; locked
 attachments are skipped, since the CDN returns no URL for them.
+
+## DRM-protected media
+
+Some viewable attachments - even purchased ones - are delivered only as
+adaptive streams (HLS `/…m3u8` or DASH `/…mpd`) protected by **Widevine**,
+**PlayReady** or **FairPlay** DRM. For these, every plain file URL in the API
+response is `null`; the only manifest points at CENC / SAMPLE-AES encrypted
+segments whose decryption key is handed out through a license exchange.
+
+Such attachments **cannot be downloaded directly**, because there is no URL to
+fetch and the key is not available to a plain download. When the extension
+detects this it does not silently do nothing - it shows a
+`DRM protected · cannot be downloaded` note where the download button would be.
+If a message or post also holds downloadable media, the note states how many
+items are excluded (for example, `2 items are DRM-protected`), so the
+**Download all** button and the note always agree.
+
+Bypassing this protection (for example, by extracting the DRM keys through a
+license exchange) is deliberately **not** implemented: it is circumvention of an
+effective technical protection measure, illegal in many jurisdictions even for
+content you have paid for, and against OnlyFans' terms of service.
 
 ## Project layout
 
@@ -102,3 +127,5 @@ should show an `m:ss` duration chip per video; paid content of any video count
 should show a `$X.XX/min` chip next to the video count. Any message or post with
 viewable attachments gets a **Download all** button, placed directly above the
 native unlock button (or after the media grid when there is no unlock button).
+Attachments that are DRM-protected instead show a **DRM protected** note (see
+above) rather than a button.
