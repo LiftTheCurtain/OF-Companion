@@ -289,26 +289,39 @@
 /* ---------------------------------------------------------------------------
    Reddit search shortcut (profile header).
 
-   One extra chip is appended to the social-links row (or, when a creator has no
-   social links, to the profile tab strip). It reuses the site's own chip/tab
-   classes for the box, typography, colour and hover, so only the logo and the
-   icon/text gap need styling here. The site ships no Reddit asset, so the logo
-   is an inline SVG.
+   The chip is added to the creator's social-links row, or - when they have no
+   social links - to a replica of that row we build ourselves (`.ofc-reddit-nav`
+   wrapping `.ofc-reddit-list`). Either way the chip reuses the site's own
+   `b-tabs__nav__*` / `m-tab-social` classes, so only the pieces the site styles
+   through Vue-scoped rules (which do not reach our elements) are set here: the
+   row layout, the 8px chip gap and the inline logo (the site ships no Reddit
+   asset).
    --------------------------------------------------------------------------- */
-/* Social-links pill: the icon box mirrors the native 24px `.b-tabs__nav__icon`
-   that wraps the other social `<img>` icons. */
+/* The site lays the social row out with scoped CSS; ours must do it itself.
+   The wrapper is always full-width like `.b-tabs__nav`. */
+.ofc-reddit-nav {
+  width: 100%;
+}
+
+.ofc-reddit-list {
+  display: flex;
+  align-items: stretch;
+  margin: 0 -16px;
+  padding: 0 16px;
+  overflow-x: auto;
+}
+
+/* Native chips are spaced 8px apart by a scoped rule on the item. */
+.ofc-reddit-list .ofc-reddit-tab {
+  margin: 0 8px 0 0;
+}
+
+/* The icon box mirrors the native 24px `.b-tabs__nav__icon` that wraps the
+   other social `<img>` icons. */
 .ofc-reddit-icon svg {
   width: 24px;
   height: 24px;
   display: block;
-  fill: currentColor;
-}
-
-/* Profile-tab fallback: a smaller glyph sits inline with the label. */
-.ofc-reddit-link > svg.ofc-reddit-icon {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
   fill: currentColor;
 }
 

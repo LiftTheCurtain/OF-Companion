@@ -425,13 +425,19 @@
   // cover thumbnail with a story count; the stories behind it are fetched on
   // demand, so it gets a compact download icon like a media-library tile.
   var STORY_SELECTOR = '.b-story-item';
-  // A Reddit search shortcut is appended to the profile header's social-links
-  // row (the strip of Twitch / X / Tiktok / Instagram chips), which is a
+  // A Reddit search shortcut is added to the profile header's social-links row
+  // (the strip of Twitch / X / Tiktok / Instagram chips), which is a
   // `.b-tabs__nav__list` whose links carry `m-tab-social`. When a creator has
-  // no social links, the same shortcut falls back to the profile's own tab
-  // strip (Posts / Media / ...).
+  // no social links, that row does not exist, so we build a replica of it
+  // (same wrapper and classes) holding just the Reddit chip - keeping the
+  // shortcut in the same place and with the same look on every profile.
   var PROFILE_TABS_SELECTOR = '.b-tabs__nav__list';
   var SOCIAL_LINK_SELECTOR = 'a.m-tab-social';
+  var PROFILE_HEADER_SELECTOR = '.b-profile__header__user';
+  var PROFILE_CONTENT_SELECTOR = '.b-profile__content';
+  // Marks the social row we built ourselves, so it is never mistaken for the
+  // creator's real one.
+  var REPLICA_LIST_CLASS = 'ofc-reddit-list';
   var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
@@ -447,10 +453,6 @@
 
   function findStoryNodes() {
     return document.querySelectorAll(STORY_SELECTOR);
-  }
-
-  function findProfileTabNodes() {
-    return document.querySelectorAll(PROFILE_TABS_SELECTOR);
   }
 
   function domHashes(node) {
@@ -1079,24 +1081,16 @@
     return handleFromHref(location.pathname);
   }
 
-  /** Removes the Reddit shortcut we injected into a tab strip. */
-  function clearRedditTab(node) {
-    var injected = node.querySelectorAll('.ofc-reddit-tab');
-    for (var i = 0; i < injected.length; i++) {
-      if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
-    }
-  }
-
   /**
    * Builds the Reddit shortcut item (an `<li>` holding an `<a>`).
    *
-   * `social` switches between the two native chip shapes: the social-links row
-   * uses pill chips (`m-tab-social`, 24px icon image), while the Posts/Media
-   * strip uses plain tabs. Both reuse the site's own classes, so the shortcut
-   * looks native; only the icon needs an inline SVG, because the site's static
-   * assets ship no Reddit logo (its `reddit.svg` returns 403).
+   * It reuses the site's own social-chip classes (`m-tab-social`, with the icon
+   * in a `.b-tabs__nav__icon` box), so it looks and behaves exactly like the
+   * Twitch / X / Tiktok / Instagram chips. Only the logo needs an inline SVG,
+   * because the site's static assets ship no Reddit logo (its `reddit.svg`
+   * returns 403).
    */
-  function buildRedditItem(username, social) {
+  function buildRedditItem(username) {
     var href =
       'https://www.reddit.com/search/?q=' + encodeURIComponent(username);
 
@@ -1104,13 +1098,11 @@
     item.className = 'b-tabs__nav__item ofc-reddit-tab';
 
     var link = document.createElement('a');
-    link.className = social
-      ? 'b-tabs__nav__link m-reset-wcag-link-focus m-tab-social ofc-reddit-link'
-      : 'b-tabs__nav__link m-reset-wcag-link-focus m-with-rectangle-hover ' +
-        'm-tb-sm ofc-reddit-link';
+    link.className =
+      'b-tabs__nav__link m-reset-wcag-link-focus m-tab-social ofc-reddit-link';
     link.setAttribute('href', href);
     link.setAttribute('target', '_blank');
-    link.setAttribute('rel', 'noopener noreferrer');
+    link.setAttribute('rel', 'nofollow noopener noreferrer');
     link.setAttribute('tabindex', '0');
     link.title = 'Search @' + username + ' on Reddit';
     link.setAttribute('aria-label', link.title);
@@ -1123,66 +1115,108 @@
     path.setAttribute('d', REDDIT_ICON_PATH);
     svg.appendChild(path);
 
+    // The social chips wrap their icon in `.b-tabs__nav__icon` (a 24px box with
+    // `m-mr-6`, the same box the native `<img>` icons use).
+    var icon = document.createElement('div');
+    icon.className = 'b-tabs__nav__icon m-mr-6 m-round-svg ofc-reddit-icon';
+    icon.appendChild(svg);
+
     var text = document.createElement('span');
     text.className = 'b-tabs__nav__text';
     text.textContent = 'Reddit';
 
-    if (social) {
-      // The social chips wrap their icon in `.b-tabs__nav__icon` (a 24px box
-      // with `m-mr-6`, the same box the native `<img>` icons use).
-      var icon = document.createElement('div');
-      icon.className = 'b-tabs__nav__icon m-mr-6 m-round-svg ofc-reddit-icon';
-      icon.appendChild(svg);
-      link.appendChild(icon);
-    } else {
-      svg.setAttribute('class', 'ofc-reddit-icon');
-      link.appendChild(svg);
-    }
+    link.appendChild(icon);
     link.appendChild(text);
     item.appendChild(link);
     return { item: item, link: link, href: href };
   }
 
   /**
-   * Adds a Reddit search shortcut to a profile's social-links row (or, when the
-   * creator has none, to the profile's own tab strip).
+   * Builds a replica of the profile's social-links row when the creator has no
+   * social links of their own.
    *
-   * The row is a `.b-tabs__nav__list` whose links carry `m-tab-social`. The
-   * shortcut is one more chip pointing at a Reddit search for the creator's
-   * handle. Strips that belong to something else - the media-library filter bar
-   * shares the same markup, and the profile tab strip is only used as a
-   * fallback when the header has no social row - are left alone.
+   * The native row is `.b-profile__content > .b-tabs__nav.m-nv > ul.b-tabs__nav__list`
+   * and sits between the bio (`.b-user-info`) and the stories (`.stories-list`).
+   * Recreating that wrapper - with the site's own classes - makes the Reddit
+   * chip appear in the same place, with the same pill shape, as it does for a
+   * creator who does have social links. The chip itself is added by the caller,
+   * so both paths share one insertion point.
    */
-  function processProfileTabs(node) {
+  function buildSocialRowReplica() {
+    var nav = document.createElement('div');
+    nav.className =
+      'b-tabs__nav m-nv m-tab-rounded m-multiple-current m-mb-9 ofc-reddit-nav';
+
+    var list = document.createElement('ul');
+    list.className =
+      'b-dragscroll m-native-custom-scrollbar m-scrollbar-x ' +
+      'm-invisible-scrollbar b-tabs__nav__list m-scroll-behavior ' +
+      'm-reset-overscroll m-gaps-inside m-gaps-outside ' + REPLICA_LIST_CLASS;
+
+    nav.appendChild(list);
+    return nav;
+  }
+
+  /**
+   * Adds (or refreshes) the Reddit shortcut on a profile.
+   *
+   * When the creator has a social-links row, the chip is appended to it. When
+   * they have none, a replica of that row is inserted between the bio and the
+   * stories so the chip still shows up in the same place. Runs against the
+   * profile header only, and is idempotent: re-running just refreshes the link.
+   */
+  function processProfileReddit() {
     var username = profileUsername();
-    if (!username) {
-      clearRedditTab(node);
-      return;
+    var header = document.querySelector(PROFILE_HEADER_SELECTOR);
+    if (!username || !header) return;
+
+    var content = header.querySelector(PROFILE_CONTENT_SELECTOR);
+    // Look only for the creator's *own* social row: our replica also contains an
+    // `a.m-tab-social`, so it must be excluded or it would be mistaken for the
+    // real one (and then deleted and rebuilt on every scan).
+    var socialLinks = content
+      ? content.querySelectorAll(SOCIAL_LINK_SELECTOR)
+      : [];
+    var socialStrip = null;
+    for (var s = 0; s < socialLinks.length; s++) {
+      var strip = socialLinks[s].closest(PROFILE_TABS_SELECTOR);
+      if (strip && !strip.classList.contains(REPLICA_LIST_CLASS)) {
+        socialStrip = strip;
+        break;
+      }
     }
 
-    var isSocialStrip = !!node.querySelector(SOCIAL_LINK_SELECTOR);
-    var firstLink = node.querySelector('.b-tabs__nav__link');
-    var isProfileStrip =
-      !!firstLink &&
-      handleFromHref(firstLink.getAttribute('href')) === username;
-
-    // Claim the social-links row; the profile tab strip only when no social row
-    // exists on the page (otherwise the shortcut would appear twice).
-    var isSocialTarget = isSocialStrip;
-    var isTabFallback =
-      isProfileStrip &&
-      !document.querySelector(SOCIAL_LINK_SELECTOR) &&
-      !document.querySelector('.ofc-reddit-tab');
-    if (!isSocialTarget && !isTabFallback) {
-      clearRedditTab(node);
-      return;
+    // A replica we built earlier may survive an SPA navigation to a creator who
+    // does have social links; drop it so the chip is not shown twice.
+    if (socialStrip) {
+      var staleReplica = document.querySelectorAll('.ofc-reddit-nav');
+      for (var i = 0; i < staleReplica.length; i++) {
+        if (staleReplica[i].parentNode) {
+          staleReplica[i].parentNode.removeChild(staleReplica[i]);
+        }
+      }
     }
+
+    // Prefer the creator's real social row; otherwise fall back to a replica.
+    var target = socialStrip;
+    if (!target) {
+      var replica = content ? content.querySelector('.ofc-reddit-nav') : null;
+      if (!replica && content) {
+        replica = buildSocialRowReplica();
+        var stories = content.querySelector('.stories-list');
+        if (stories) content.insertBefore(replica, stories);
+        else content.appendChild(replica);
+      }
+      if (!replica) return;
+      target = replica.querySelector(PROFILE_TABS_SELECTOR);
+    }
+    if (!target) return;
 
     var href =
       'https://www.reddit.com/search/?q=' + encodeURIComponent(username);
-    var existing = node.querySelector('.ofc-reddit-tab');
+    var existing = target.querySelector('.ofc-reddit-tab');
     if (existing) {
-      // Handle can change when Vue recycles the strip across profiles.
+      // Handle can change when Vue recycles the header across profiles.
       var existingLink = existing.querySelector('.ofc-reddit-link');
       if (existingLink && existingLink.getAttribute('href') !== href) {
         existingLink.setAttribute('href', href);
@@ -1192,7 +1226,7 @@
       return;
     }
 
-    node.appendChild(buildRedditItem(username, isSocialTarget).item);
+    target.appendChild(buildRedditItem(username).item);
   }
 
   /**
@@ -1589,13 +1623,10 @@
         /* keep scanning */
       }
     }
-    var tabStrips = findProfileTabNodes();
-    for (var p = 0; p < tabStrips.length; p++) {
-      try {
-        processProfileTabs(tabStrips[p]);
-      } catch (e) {
-        /* keep scanning */
-      }
+    try {
+      processProfileReddit();
+    } catch (e) {
+      /* keep scanning */
     }
   }
 
@@ -1613,6 +1644,8 @@
         node.classList.contains('ofc-tile-drm') ||
         node.classList.contains('ofc-story-btn') ||
         node.classList.contains('ofc-reddit-tab') ||
+        node.classList.contains('ofc-reddit-nav') ||
+        node.classList.contains(REPLICA_LIST_CLASS) ||
         node.classList.contains('ofc-download-row'))
     );
   }

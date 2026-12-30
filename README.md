@@ -164,10 +164,11 @@ row of avatars at the top of `onlyfans.com/`), downloading that creator's
 current stories. The first tile of a profile's story strip — the creator's live
 stories, rather than a saved highlight — is covered too.
 
-A creator's **profile header** gains one extra **Reddit** chip in its row of
-social links (Twitch / X / Tiktok / Instagram). It looks like the native chips
-and opens a Reddit search for that creator's handle
+A creator's **profile header** gains one extra **Reddit** chip. It is added to
+the creator's row of social links (Twitch / X / Tiktok / Instagram) when they
+have one, and otherwise to a replica of that row we insert between the bio and
+the stories - so the chip appears in the same place on every profile. It looks
+like the native chips and opens a Reddit search for that creator's handle
 (`https://www.reddit.com/search/?q=<username>`) in a new tab. The handle is read
-from the profile URL. When a creator has no social links, the chip is added to
-the profile's Posts/Media tab strip instead, so it is always available; the
-media-library filter bar, which shares the same markup, is left alone.
+from the profile URL. The media-library filter bar, which shares the same
+`b-tabs__nav__list` markup, is left alone.
