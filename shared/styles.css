@@ -287,20 +287,32 @@
 }
 
 /* ---------------------------------------------------------------------------
-   Reddit search shortcut (profile tab strip).
+   Reddit search shortcut (profile header).
 
-   One extra item is appended to `.b-tabs__nav__list`. It reuses the site's own
-   `b-tabs__nav__*` classes for the box, typography, colour and hover, so only
-   the logo and the icon/text gap need styling here.
+   One extra chip is appended to the social-links row (or, when a creator has no
+   social links, to the profile tab strip). It reuses the site's own chip/tab
+   classes for the box, typography, colour and hover, so only the logo and the
+   icon/text gap need styling here. The site ships no Reddit asset, so the logo
+   is an inline SVG.
    --------------------------------------------------------------------------- */
-.ofc-reddit-link {
-  gap: 6px;
+/* Social-links pill: the icon box mirrors the native 24px `.b-tabs__nav__icon`
+   that wraps the other social `<img>` icons. */
+.ofc-reddit-icon svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+  fill: currentColor;
 }
 
-.ofc-reddit-icon {
+/* Profile-tab fallback: a smaller glyph sits inline with the label. */
+.ofc-reddit-link > svg.ofc-reddit-icon {
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
   fill: currentColor;
+}
+
+.ofc-reddit-link {
+  gap: 6px;
 }
 

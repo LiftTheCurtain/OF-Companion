@@ -425,9 +425,13 @@
   // cover thumbnail with a story count; the stories behind it are fetched on
   // demand, so it gets a compact download icon like a media-library tile.
   var STORY_SELECTOR = '.b-story-item';
-  // The profile's tab strip (Posts / Media / ...). A Reddit search shortcut is
-  // appended to it as one more tab, linking out to reddit.com.
+  // A Reddit search shortcut is appended to the profile header's social-links
+  // row (the strip of Twitch / X / Tiktok / Instagram chips), which is a
+  // `.b-tabs__nav__list` whose links carry `m-tab-social`. When a creator has
+  // no social links, the same shortcut falls back to the profile's own tab
+  // strip (Posts / Media / ...).
   var PROFILE_TABS_SELECTOR = '.b-tabs__nav__list';
+  var SOCIAL_LINK_SELECTOR = 'a.m-tab-social';
   var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
@@ -1084,22 +1088,92 @@
   }
 
   /**
-   * Adds a Reddit search shortcut to a profile's tab strip.
+   * Builds the Reddit shortcut item (an `<li>` holding an `<a>`).
    *
-   * The strip (`.b-tabs__nav__list`) lists the profile's own tabs (Posts,
-   * Media, ...). One more item is appended that reuses the site's tab classes,
-   * so it looks and behaves like a native tab, but links out to a Reddit search
-   * for the creator's handle. It is only added to a profile strip - identified
-   * by its links pointing at `/username` - so unrelated tab strips elsewhere in
-   * the app are left alone.
+   * `social` switches between the two native chip shapes: the social-links row
+   * uses pill chips (`m-tab-social`, 24px icon image), while the Posts/Media
+   * strip uses plain tabs. Both reuse the site's own classes, so the shortcut
+   * looks native; only the icon needs an inline SVG, because the site's static
+   * assets ship no Reddit logo (its `reddit.svg` returns 403).
+   */
+  function buildRedditItem(username, social) {
+    var href =
+      'https://www.reddit.com/search/?q=' + encodeURIComponent(username);
+
+    var item = document.createElement('li');
+    item.className = 'b-tabs__nav__item ofc-reddit-tab';
+
+    var link = document.createElement('a');
+    link.className = social
+      ? 'b-tabs__nav__link m-reset-wcag-link-focus m-tab-social ofc-reddit-link'
+      : 'b-tabs__nav__link m-reset-wcag-link-focus m-with-rectangle-hover ' +
+        'm-tb-sm ofc-reddit-link';
+    link.setAttribute('href', href);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+    link.setAttribute('tabindex', '0');
+    link.title = 'Search @' + username + ' on Reddit';
+    link.setAttribute('aria-label', link.title);
+
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', REDDIT_ICON_PATH);
+    svg.appendChild(path);
+
+    var text = document.createElement('span');
+    text.className = 'b-tabs__nav__text';
+    text.textContent = 'Reddit';
+
+    if (social) {
+      // The social chips wrap their icon in `.b-tabs__nav__icon` (a 24px box
+      // with `m-mr-6`, the same box the native `<img>` icons use).
+      var icon = document.createElement('div');
+      icon.className = 'b-tabs__nav__icon m-mr-6 m-round-svg ofc-reddit-icon';
+      icon.appendChild(svg);
+      link.appendChild(icon);
+    } else {
+      svg.setAttribute('class', 'ofc-reddit-icon');
+      link.appendChild(svg);
+    }
+    link.appendChild(text);
+    item.appendChild(link);
+    return { item: item, link: link, href: href };
+  }
+
+  /**
+   * Adds a Reddit search shortcut to a profile's social-links row (or, when the
+   * creator has none, to the profile's own tab strip).
+   *
+   * The row is a `.b-tabs__nav__list` whose links carry `m-tab-social`. The
+   * shortcut is one more chip pointing at a Reddit search for the creator's
+   * handle. Strips that belong to something else - the media-library filter bar
+   * shares the same markup, and the profile tab strip is only used as a
+   * fallback when the header has no social row - are left alone.
    */
   function processProfileTabs(node) {
     var username = profileUsername();
+    if (!username) {
+      clearRedditTab(node);
+      return;
+    }
+
+    var isSocialStrip = !!node.querySelector(SOCIAL_LINK_SELECTOR);
     var firstLink = node.querySelector('.b-tabs__nav__link');
     var isProfileStrip =
       !!firstLink &&
       handleFromHref(firstLink.getAttribute('href')) === username;
-    if (!username || !isProfileStrip) {
+
+    // Claim the social-links row; the profile tab strip only when no social row
+    // exists on the page (otherwise the shortcut would appear twice).
+    var isSocialTarget = isSocialStrip;
+    var isTabFallback =
+      isProfileStrip &&
+      !document.querySelector(SOCIAL_LINK_SELECTOR) &&
+      !document.querySelector('.ofc-reddit-tab');
+    if (!isSocialTarget && !isTabFallback) {
       clearRedditTab(node);
       return;
     }
@@ -1118,37 +1192,7 @@
       return;
     }
 
-    var item = document.createElement('li');
-    item.className = 'b-tabs__nav__item ofc-reddit-tab';
-
-    var link = document.createElement('a');
-    link.className =
-      'b-tabs__nav__link m-reset-wcag-link-focus m-with-rectangle-hover ' +
-      'm-tb-sm ofc-reddit-link';
-    link.setAttribute('href', href);
-    link.setAttribute('target', '_blank');
-    link.setAttribute('rel', 'noopener noreferrer');
-    link.setAttribute('tabindex', '0');
-    link.title = 'Search @' + username + ' on Reddit';
-    link.setAttribute('aria-label', link.title);
-
-    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'ofc-reddit-icon');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', REDDIT_ICON_PATH);
-    svg.appendChild(path);
-
-    var text = document.createElement('span');
-    text.className = 'b-tabs__nav__text';
-    text.textContent = 'Reddit';
-
-    link.appendChild(svg);
-    link.appendChild(text);
-    item.appendChild(link);
-    node.appendChild(item);
+    node.appendChild(buildRedditItem(username, isSocialTarget).item);
   }
 
   /**
