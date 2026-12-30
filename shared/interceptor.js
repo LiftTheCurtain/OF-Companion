@@ -221,6 +221,64 @@
     });
   }
 
+  /**
+   * Reads a creator's *live* stories out of the Vuex store.
+   *
+   * The first tile in the strip is not a saved highlight but the creator's
+   * current stories (`type: "UserStories"`). The store keys those by user id
+   * (`userItemIds`) and holds the story objects in `items`.
+   */
+  function storiesFromUser(userId) {
+    try {
+      var store = appStore();
+      if (!store || !store.state || !store.state.stories) return [];
+      var stories = store.state.stories;
+      var ids = (stories.userItemIds || {})[String(userId)] || [];
+      var items = stories.items || {};
+      var out = [];
+      for (var i = 0; i < ids.length; i++) {
+        var item = items[ids[i]];
+        if (item) out.push(item);
+      }
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
+   * Resolves a creator's live stories, reading the store first and otherwise
+   * asking the app to fetch them (`stories/fetchUserStories`). Never rejects.
+   */
+  function resolveUserStories(userId) {
+    var existing = storiesFromUser(userId);
+    if (existing.length) return Promise.resolve(existing);
+
+    var store = appStore();
+    if (!store) return Promise.resolve([]);
+    return Promise.resolve()
+      .then(function () {
+        return store.dispatch('stories/fetchUserStories', Number(userId));
+      })
+      .then(function () {
+        return pollForUserStories(userId, 10);
+      })
+      .catch(function () {
+        return storiesFromUser(userId) || [];
+      });
+  }
+
+  /** Waits up to `attempts` x 200ms for the live stories to appear. */
+  function pollForUserStories(userId, attempts) {
+    var found = storiesFromUser(userId) || [];
+    if (found.length || attempts <= 0) return Promise.resolve(found);
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        resolve(pollForUserStories(userId, attempts - 1));
+      }, 200);
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Username harvesting
   //
@@ -435,6 +493,7 @@
   var USERNAME_ATTR = 'data-ofc-username';
   var HIGHLIGHT_ATTR = 'data-ofc-highlight';
   var HIGHLIGHT_COUNT_ATTR = 'data-ofc-highlight-count';
+  var STORY_USER_ATTR = 'data-ofc-story-user';
   var STORY_LAST_ATTR = 'data-ofc-story-last';
 
   var LAST_ATTR = 'data-ofc-last';
@@ -759,34 +818,120 @@
   }
 
   /**
-   * Annotates a story-highlight tile (`HighlightWidget`, prop `dataContext`).
+   * Reads a `.b-story-item` tile's component data.
    *
-   * A tile has no media of its own: `dataContext` carries `{ id, userId, title,
-   * storiesCount, ... }`. We tag it with the highlight id and its story count so
-   * the content script can offer a download icon and label it, and so the
-   * download request can name the highlight to resolve.
+   * The same markup is rendered by two different components:
+   *   - profile tiles: `HighlightWidget`, prop `dataContext`:
+   *       - a saved highlight: `{ id, userId, title, storiesCount, ... }`
+   *       - the creator's live stories: `{ user, userStories: [storyId, ...] }`
+   *         (the first tile in the strip)
+   *   - feed tiles: `StoryWidget`, prop `value` = the creator's user id
+   * Returns a descriptor, or null when the tile carries neither.
+   */
+  function findStoryContext(node) {
+    var vm = node.__vue__;
+    var depth = 0;
+    while (vm && depth++ < 40) {
+      var props = vm.props || vm.$props;
+      if (props) {
+        var ctx = props.dataContext;
+        if (ctx && typeof ctx === 'object') {
+          return { kind: 'highlight', ctx: ctx, type: props.type };
+        }
+        // Feed tile: `StoryWidget` identifies its creator by a numeric id and
+        // exposes `runStory`; no other ancestor prop matches both.
+        if (typeof props.value === 'number' && props.runStory !== undefined) {
+          return { kind: 'feed', userId: props.value };
+        }
+      }
+      vm = vm.parent || vm.$parent;
+    }
+    return null;
+  }
+
+  /** Looks up a username in the app's users store, or ''. */
+  function usernameFromStoreUsers(userId) {
+    try {
+      var store = appStore();
+      if (!store || !store.state || !store.state.users) return '';
+      var users = store.state.users.items || {};
+      var user = users[String(userId)];
+      return user && typeof user.username === 'string' ? user.username : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
+   * Annotates a story tile (`HighlightWidget` or `StoryWidget`).
+   *
+   * A tile has no media of its own, so we tag it with what the content script
+   * needs to resolve and download its stories:
+   *   - `data-ofc-highlight`: the highlight id (saved highlight), or empty for
+   *     live/feed stories (resolved by user rather than by id)
+   *   - `data-ofc-highlight-count`: number of stories
+   *   - `data-ofc-story-user`: the creator's user id, so a live/feed tile can be
+   *     resolved on demand even though it has no highlight id
    */
   function annotateStoryNode(node, target) {
-    var ctx = findContent(node, target.keys);
-    if (!ctx || ctx.id == null) return false;
+    var found = findStoryContext(node);
+    if (!found) return false;
 
-    var count = Number(ctx.storiesCount);
+    var isHighlight = false;
+    var id = null;
+    var userId = null;
+    var count = 0;
+    var username = '';
+
+    if (found.kind === 'feed') {
+      // Feed tile: the creator is named by user id; the story count comes from
+      // the store's user -> story-id map (see storiesFromUser).
+      userId = found.userId;
+      count = storiesFromUser(userId).length;
+      username = usernameFromStoreUsers(userId) || usernameFor(userId);
+    } else {
+      var ctx = found.ctx;
+      // Saved highlight: an explicit highlight id plus a story count.
+      // Live stories (`UserStories`): a user object and a list of story ids.
+      isHighlight = ctx.id != null && !Array.isArray(ctx.userStories);
+      if (isHighlight) {
+        id = ctx.id;
+        userId = ctx.userId != null ? ctx.userId : null;
+        count = Number(ctx.storiesCount) || 0;
+      } else {
+        var user = ctx.user || {};
+        userId = user.id != null ? user.id : null;
+        count = Array.isArray(ctx.userStories) ? ctx.userStories.length : 0;
+      }
+      // The profile owner's handle labels the files; it comes from the avatar
+      // link the tile renders, falling back to the harvested id -> username
+      // map, the tile's own user object and, last, to the profile URL.
+      username =
+        usernameFromLinks(node) ||
+        usernameFor(userId) ||
+        (ctx.user && usernameFor(ctx.user)) ||
+        handleFromHref(location.pathname);
+    }
+
     if (!(count > 0)) count = 0;
 
-    // The profile owner's handle labels the files; it comes from the avatar link
-    // the tile renders (the highlight payload only carries a numeric userId),
-    // falling back to the harvested id -> username map and, last, to the profile
-    // URL itself (the tile lives on a profile page).
-    var username =
-      usernameFromLinks(node) ||
-      usernameFor(ctx.userId) ||
-      handleFromHref(location.pathname);
-    var signature = String(ctx.id) + '|' + count + '|' + username;
+    var signature =
+      (isHighlight ? 'hl:' : 'us:') +
+      String(id) +
+      '|' +
+      String(userId) +
+      '|' +
+      count +
+      '|' +
+      username;
 
     if (node.getAttribute(STORY_LAST_ATTR) === signature) return false;
 
-    node.setAttribute(HIGHLIGHT_ATTR, String(ctx.id));
+    if (id != null) node.setAttribute(HIGHLIGHT_ATTR, String(id));
+    else node.removeAttribute(HIGHLIGHT_ATTR);
     node.setAttribute(HIGHLIGHT_COUNT_ATTR, String(count));
+    if (userId != null) node.setAttribute(STORY_USER_ATTR, String(userId));
+    else node.removeAttribute(STORY_USER_ATTR);
     if (username) {
       node.setAttribute(USERNAME_ATTR, username);
     } else {
@@ -1113,16 +1258,19 @@
   }
 
   /**
-   * Resolves a highlight's stories (fetching them through the app when needed)
+   * Resolves a story tile's stories (fetching them through the app when needed)
    * and downloads every viewable attachment, one file per story media item.
    *
-   * Filenames follow the same `{username}-ofc-{id}-{index}.{ext}` convention as
-   * everything else, keyed by the highlight id so a highlight's files stay
-   * grouped together. A highlight with nothing downloadable reports `done` with
-   * zero saved and a message, so the button explains itself instead of hanging.
+   * A tile is either a saved highlight (resolved by highlight id) or the
+   * creator's live stories (resolved by user id). Filenames follow the same
+   * `{username}-ofc-{id}-{index}.{ext}` convention as everything else, keyed by
+   * the highlight or user id so a tile's files stay grouped together. A tile
+   * with nothing downloadable reports `done` with zero saved and a message, so
+   * the button explains itself instead of hanging.
    */
-  function runHighlightDownload(batchId, detail) {
-    var highlightId = String(detail.highlightId);
+  function runStoryDownload(batchId, detail) {
+    var isUser = detail.userId != null && detail.highlightId == null;
+    var key = String(isUser ? detail.userId : detail.highlightId);
     var username = String(detail.username || '');
     var fallbackCount = Number(detail.count) || 0;
 
@@ -1135,7 +1283,8 @@
       total: fallbackCount || 1,
     });
 
-    resolveHighlightStories(highlightId)
+    var resolve = isUser ? resolveUserStories(key) : resolveHighlightStories(key);
+    resolve
       .then(function (stories) {
         var media = [];
         for (var s = 0; s < stories.length; s++) {
@@ -1150,13 +1299,15 @@
             total: 0,
             saved: 0,
             failed: 0,
-            message: 'Nothing to download in this highlight',
+            message: 'Nothing to download here',
           });
           return;
         }
 
-        var base = (username ? safeUsername(username) + '-' : '') +
-          'ofc-highlight-' + highlightId;
+        var base =
+          (username ? safeUsername(username) + '-' : '') +
+          (isUser ? 'ofc-stories-' : 'ofc-highlight-') +
+          key;
         var downloads = media.map(function (item, index) {
           return {
             url: item.url,
@@ -1193,11 +1344,11 @@
     if (!detail) return;
     var batchId = String(detail.batchId || Date.now());
 
-    // Story highlights arrive as a highlight id rather than a ready item list:
-    // the media lives behind a signed request, so the page world resolves the
-    // stories first and only then downloads them.
-    if (detail.highlightId) {
-      runHighlightDownload(batchId, detail);
+    // Story tiles arrive as a highlight or user id rather than a ready item
+    // list: the media lives behind a signed request, so the page world resolves
+    // the stories first and only then downloads them.
+    if (detail.highlightId || detail.userId != null) {
+      runStoryDownload(batchId, detail);
       return;
     }
 

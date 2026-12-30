@@ -889,7 +889,10 @@
    */
   function processStoryTile(node) {
     var highlightId = node.getAttribute('data-ofc-highlight');
-    if (!highlightId) {
+    var userId = node.getAttribute('data-ofc-story-user');
+    // A tile is either a saved highlight (highlight id) or the creator's live
+    // stories (user id); either one is enough to offer a download.
+    if (!highlightId && !userId) {
       // Not (yet) annotated; clear anything we may have injected earlier.
       if (node.getAttribute('data-ofc-story')) {
         clearStoryInjected(node);
@@ -900,13 +903,15 @@
 
     var username = node.getAttribute('data-ofc-username') || '';
     var count = Number(node.getAttribute('data-ofc-highlight-count')) || 0;
-    var signature = highlightId + '|' + count + '|' + username;
+    var signature =
+      (highlightId || '') + '|' + (userId || '') + '|' + count + '|' + username;
 
     if (node.getAttribute('data-ofc-story') === signature) return;
 
     clearStoryInjected(node);
     renderStoryButton(node, {
-      highlightId: highlightId,
+      highlightId: highlightId || null,
+      userId: userId || null,
       username: username,
       count: count,
     });
@@ -983,8 +988,8 @@
   }
 
   /**
-   * Kicks off a highlight download. Unlike cards and tiles, there is no local
-   * item list to send: the page world resolves the highlight's stories first
+   * Kicks off a story-tile download. Unlike cards and tiles, there is no local
+   * item list to send: the page world resolves the tile's stories first
    * (through the app's own signed request) and downloads them from there.
    */
   function startStoryDownload(node, button, story) {
@@ -1021,7 +1026,8 @@
       new CustomEvent('ofc:download', {
         detail: JSON.stringify({
           batchId: batchId,
-          highlightId: story.highlightId,
+          highlightId: story.highlightId || null,
+          userId: story.userId || null,
           username: story.username,
           count: story.count,
         }),

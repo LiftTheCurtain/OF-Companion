@@ -12,6 +12,8 @@ download their attachments:
   (`onlyfans.com/<username>/media`), saving that post's attachments
 - a **download icon** on each **story highlight** in a creator's profile header,
   saving every story in that highlight
+- a **download icon** on each **story** in the home-feed stories strip, saving
+  that creator's current stories
 - an explicit **DRM protected** note on any attachment that cannot be downloaded
   because it is delivered as a DRM-protected stream
 
@@ -39,12 +41,13 @@ The extension never issues its own API requests. Instead:
 2. The content script (`content.js`) caches the durations, prices and
    downloadable media URLs from those responses and injects the duration chips,
    the price-per-minute chip, the **Download all** button, the media-library and
-   story-highlight download icons and the DRM note into the matching chat
-   message, post, library tile or highlight, re-applying them as the SPA
-   re-renders. Story-highlight tiles carry no media of their own, so when one is
-   clicked and its stories are not cached yet, the page-world script drives the
-   app's own Vuex action (`stories/fetchHighlightsById`) to make the signed
-   request and then downloads the resolved stories.
+   story download icons and the DRM note into the matching chat message, post,
+   library tile or story tile, re-applying them as the SPA re-renders.
+   Story tiles carry no media of their own, so when one is clicked and its
+   stories are not cached yet, the page-world script drives the app's own Vuex
+   action (`stories/fetchHighlightsById` for a saved highlight,
+   `stories/fetchUserStories` for live/feed stories) to make the signed request
+   and then downloads the resolved stories.
 3. Downloads are carried out in the page world: the CDN serves its signed media
    URLs with CORS that trusts the onlyfans.com origin, so the page-world script
    fetches each attachment into a blob and triggers a synthetic download. No
@@ -151,3 +154,8 @@ download icon in its top-right corner; hovering the highlight reveals it.
 Clicking it downloads every story in that highlight (the stories are fetched
 on demand, since the tiles only carry a cover and a count) and does not open the
 story viewer.
+
+The same icon appears on each story in the **home feed's** stories strip (the
+row of avatars at the top of `onlyfans.com/`), downloading that creator's
+current stories. The first tile of a profile's story strip — the creator's live
+stories, rather than a saved highlight — is covered too.
