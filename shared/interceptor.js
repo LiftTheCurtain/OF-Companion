@@ -15,10 +15,18 @@
  *     per-video durations, read straight from the component props. This is what
  *     makes locked media and posts rendered from the initial page payload work.
  *
- * The same treatment is applied to both kinds of content:
+ * The same treatment is applied to all kinds of content:
  *   - chat messages  .b-chat__message  (component prop `message` / `item`)
  *   - feed posts     .b-post           (component prop `post`)
  *   - media-library tiles .b-photos__item (component prop `post`)
+ *   - story highlights    .b-story-item   (HighlightWidget prop `dataContext`)
+ *
+ * Story highlights differ from the rest: the tiles only carry a cover and a
+ * count, and the actual story media is fetched on demand from
+ * `/api2/v2/stories/highlights/{id}`. That request is signed by the app, so it
+ * cannot be re-issued here. Instead we (a) cache the response whenever the app
+ * fetches it, and (b) when a download is requested for a highlight the app has
+ * not loaded yet, drive the app's own Vuex action to fetch it.
  */
 (function () {
   'use strict';
@@ -32,6 +40,11 @@
   //      https://onlyfans.com/api2/v2/users/123/posts?...   (profile feed)
   //      https://onlyfans.com/api2/v2/users/123/posts/medias (media-library grid)
   var POSTS_RE = /\/api2\/v2\/(?:users\/[^/?]+\/)?posts(?:\/medias)?\/?(?:\?|$)/;
+  // e.g. https://onlyfans.com/api2/v2/stories/highlights/1449837
+  // The profile's highlight tiles only carry a cover and a story count; this
+  // detail endpoint is what returns the individual stories (each with a
+  // `media[]` array identical in shape to post media).
+  var HIGHLIGHT_RE = /\/api2\/v2\/stories\/highlights\/(\d+)(?:[/?]|$)/;
   // Every other API response (chat list, single chat, user profile, ...) is only
   // scanned for usernames, so creators can be named in downloaded files.
   var HARVEST_RE = /\/api2\//;
@@ -78,7 +91,134 @@
     var messages = MESSAGES_RE.exec(url);
     if (messages) return { event: 'ofc:messages', chatId: messages[1] };
     if (POSTS_RE.test(url)) return { event: 'ofc:posts', chatId: null };
+    var highlight = HIGHLIGHT_RE.exec(url);
+    if (highlight) return { event: 'ofc:highlight', highlightId: highlight[1] };
     return null;
+  }
+
+  /**
+   * Routes a parsed response for a known endpoint. Most endpoints just fan the
+   * payload out to the content script; highlight detail responses are cached
+   * here as well, so a tile can be downloaded even after its response has been
+   * consumed and dropped by the app.
+   */
+  function handleEndpointPayload(endpoint, data) {
+    if (endpoint.event === 'ofc:highlight') {
+      cacheHighlight(endpoint.highlightId, data);
+    }
+    dispatch(endpoint.event, { chatId: endpoint.chatId || null, payload: data });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Highlight cache
+  //
+  // `/api2/v2/stories/highlights/{id}` is only fetched when the app opens that
+  // highlight, and it is signed, so we cannot re-issue it. Two things keep a
+  // highlight downloadable:
+  //   1. Responses the app does fetch are cached by highlight id.
+  //   2. If a download is requested for a highlight with no cached stories yet,
+  //      we drive the app's own Vuex action (`stories/fetchHighlightsById`),
+  //      which performs the signed request for us.
+  // ---------------------------------------------------------------------------
+
+  var HIGHLIGHTS_BY_ID = Object.create(null);
+
+  /** Pulls the story list out of either a bare array or a `{ list }` envelope. */
+  function storiesFromHighlightPayload(data) {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.list)) return data.list;
+    if (Array.isArray(data.stories)) return data.stories;
+    return [];
+  }
+
+  function cacheHighlight(id, data) {
+    if (id == null) return;
+    var stories = storiesFromHighlightPayload(data);
+    if (!stories.length) return;
+    HIGHLIGHTS_BY_ID[String(id)] = stories;
+  }
+
+  /** Reaches the running Vue app's Vuex store, or null. */
+  function appStore() {
+    try {
+      var el = document.querySelector('#app') || document.querySelector('[data-app]');
+      var root = el && el.__vue__;
+      return (root && root.$store) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Reads cached stories for a highlight out of the Vuex store, if present. */
+  function storiesFromStore(id) {
+    try {
+      var store = appStore();
+      if (!store) return [];
+      var highlights =
+        store.state &&
+        store.state.stories &&
+        store.state.stories.highlightsItems;
+      var entry = highlights && highlights[String(id)];
+      if (!entry) return [];
+      // `stories` is a list of story objects (or ids) once the highlight loads.
+      var list = Array.isArray(entry.stories) ? entry.stories : [];
+      var items = store.state.stories.items || {};
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s && typeof s === 'object' && Array.isArray(s.media)) out.push(s);
+        else if (s != null && items[s]) out.push(items[s]);
+      }
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
+   * Resolves the stories of a highlight, preferring anything already cached and
+   * otherwise asking the app to fetch them. Never rejects: on failure it
+   * resolves to an empty list so the caller can report an honest error.
+   *
+   * The cache is filled by our fetch/XHR hook, which runs alongside the app's
+   * own handling of the response, so the store action can resolve a moment
+   * before the cache is populated. We therefore poll briefly for either source
+   * to yield stories rather than reading once and giving up.
+   */
+  function resolveHighlightStories(id) {
+    var key = String(id);
+    var cached = HIGHLIGHTS_BY_ID[key];
+    if (cached && cached.length) return Promise.resolve(cached);
+    var fromStore = storiesFromStore(key);
+    if (fromStore.length) return Promise.resolve(fromStore);
+
+    var store = appStore();
+    if (!store) return Promise.resolve([]);
+
+    return Promise.resolve()
+      .then(function () {
+        // The action expects a raw id; an object payload becomes
+        // "[object Object]" in the URL and the request 400s.
+        return store.dispatch('stories/fetchHighlightsById', Number(key));
+      })
+      .then(function () {
+        return pollForStories(key, 10);
+      })
+      .catch(function () {
+        return HIGHLIGHTS_BY_ID[key] || [];
+      });
+  }
+
+  /** Waits up to `attempts` x 200ms for either source to expose the stories. */
+  function pollForStories(key, attempts) {
+    var found = HIGHLIGHTS_BY_ID[key] || storiesFromStore(key) || [];
+    if (found.length || attempts <= 0) return Promise.resolve(found);
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        resolve(pollForStories(key, attempts - 1));
+      }, 200);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -190,10 +330,7 @@
                 .then(function (data) {
                   var learned = harvestUsers(data, 0);
                   if (endpoint) {
-                    dispatch(endpoint.event, {
-                      chatId: endpoint.chatId,
-                      payload: data,
-                    });
+                    handleEndpointPayload(endpoint, data);
                   } else if (learned) {
                     // A newly learned creator name can name cards we already
                     // annotated, so refresh them.
@@ -249,10 +386,7 @@
             }
             var learned = harvestUsers(data, 0);
             if (self.__ofcEndpoint) {
-              dispatch(self.__ofcEndpoint.event, {
-                chatId: self.__ofcEndpoint.chatId,
-                payload: data,
-              });
+              handleEndpointPayload(self.__ofcEndpoint, data);
             } else if (learned) {
               scheduleAnnotate();
             }
@@ -286,6 +420,10 @@
     // post; it shares the post/message data shape, so it is annotated the same
     // way and the content script can offer a per-tile download icon.
     { selector: '.b-photos__item', keys: ['post'] },
+    // Story-highlight tiles in a profile header (`HighlightWidget`, prop
+    // `dataContext`). These carry no media of their own - just a cover and a
+    // story count - so they are annotated by a dedicated path below.
+    { selector: '.b-story-item', keys: ['dataContext'], story: true },
   ];
 
   var ID_ATTR = 'data-ofc-id';
@@ -295,6 +433,9 @@
   var DOWNLOADS_ATTR = 'data-ofc-downloads';
   var DRM_ATTR = 'data-ofc-drm';
   var USERNAME_ATTR = 'data-ofc-username';
+  var HIGHLIGHT_ATTR = 'data-ofc-highlight';
+  var HIGHLIGHT_COUNT_ATTR = 'data-ofc-highlight-count';
+  var STORY_LAST_ATTR = 'data-ofc-story-last';
 
   var LAST_ATTR = 'data-ofc-last';
 
@@ -557,6 +698,7 @@
    */
   function annotateNode(node, target) {
     if (!node || node.nodeType !== 1 || !node.setAttribute) return false;
+    if (target.story) return annotateStoryNode(node, target);
     var content = findContent(node, target.keys);
     if (!content) return false;
 
@@ -613,6 +755,44 @@
     }
     node.setAttribute(FREE_ATTR, isFree ? '1' : '0');
     node.setAttribute(LAST_ATTR, signature);
+    return true;
+  }
+
+  /**
+   * Annotates a story-highlight tile (`HighlightWidget`, prop `dataContext`).
+   *
+   * A tile has no media of its own: `dataContext` carries `{ id, userId, title,
+   * storiesCount, ... }`. We tag it with the highlight id and its story count so
+   * the content script can offer a download icon and label it, and so the
+   * download request can name the highlight to resolve.
+   */
+  function annotateStoryNode(node, target) {
+    var ctx = findContent(node, target.keys);
+    if (!ctx || ctx.id == null) return false;
+
+    var count = Number(ctx.storiesCount);
+    if (!(count > 0)) count = 0;
+
+    // The profile owner's handle labels the files; it comes from the avatar link
+    // the tile renders (the highlight payload only carries a numeric userId),
+    // falling back to the harvested id -> username map and, last, to the profile
+    // URL itself (the tile lives on a profile page).
+    var username =
+      usernameFromLinks(node) ||
+      usernameFor(ctx.userId) ||
+      handleFromHref(location.pathname);
+    var signature = String(ctx.id) + '|' + count + '|' + username;
+
+    if (node.getAttribute(STORY_LAST_ATTR) === signature) return false;
+
+    node.setAttribute(HIGHLIGHT_ATTR, String(ctx.id));
+    node.setAttribute(HIGHLIGHT_COUNT_ATTR, String(count));
+    if (username) {
+      node.setAttribute(USERNAME_ATTR, username);
+    } else {
+      node.removeAttribute(USERNAME_ATTR);
+    }
+    node.setAttribute(STORY_LAST_ATTR, signature);
     return true;
   }
 
@@ -896,10 +1076,132 @@
     });
   }
 
+  /**
+   * Extracts the downloadable attachments of a single story object.
+   *
+   * A story from the highlight API carries a `media[]` array identical in shape
+   * to post media, so it reuses `downloadableMedia`. The app's Vuex store,
+   * however, may hold a flattened story item (`src` / `thumb` / `videoSources`
+   * / `length`); that shape is normalised into the same output here so a
+   * download works whichever source supplied the stories.
+   */
+  function mediaForStory(story) {
+    if (!story || typeof story !== 'object') return [];
+    if (Array.isArray(story.media) && story.media.length) {
+      return downloadableMedia(story);
+    }
+
+    // Flattened store shape: one media per story.
+    var isVideo =
+      story.type === 'video' || story.video === true || !!story.videoSources;
+    var url = null;
+    var ext = null;
+    if (isVideo) {
+      var sources = story.videoSources || {};
+      url = sources['720'] || sources['240'] || null;
+      ext = 'mp4';
+    }
+    if (!url) {
+      url = story.src || story.thumb || null;
+      if (typeof url === 'string') {
+        var match = /\.([a-z0-9]+)(?:\?|$)/i.exec(url);
+        ext = match ? match[1].toLowerCase() : 'jpg';
+      }
+    }
+    if (typeof url !== 'string' || !url) return [];
+    return [{ id: story.id != null ? story.id : null, type: isVideo ? 'video' : 'photo', url: url, ext: ext || 'bin' }];
+  }
+
+  /**
+   * Resolves a highlight's stories (fetching them through the app when needed)
+   * and downloads every viewable attachment, one file per story media item.
+   *
+   * Filenames follow the same `{username}-ofc-{id}-{index}.{ext}` convention as
+   * everything else, keyed by the highlight id so a highlight's files stay
+   * grouped together. A highlight with nothing downloadable reports `done` with
+   * zero saved and a message, so the button explains itself instead of hanging.
+   */
+  function runHighlightDownload(batchId, detail) {
+    var highlightId = String(detail.highlightId);
+    var username = String(detail.username || '');
+    var fallbackCount = Number(detail.count) || 0;
+
+    // Report a first tick immediately so the content script cancels its ack
+    // watchdog and shows the button as busy while the signed fetch happens.
+    reportProgress({
+      batchId: batchId,
+      phase: 'start',
+      index: 0,
+      total: fallbackCount || 1,
+    });
+
+    resolveHighlightStories(highlightId)
+      .then(function (stories) {
+        var media = [];
+        for (var s = 0; s < stories.length; s++) {
+          var items = mediaForStory(stories[s]);
+          for (var m = 0; m < items.length; m++) media.push(items[m]);
+        }
+
+        if (!media.length) {
+          reportProgress({
+            batchId: batchId,
+            phase: 'done',
+            total: 0,
+            saved: 0,
+            failed: 0,
+            message: 'Nothing to download in this highlight',
+          });
+          return;
+        }
+
+        var base = (username ? safeUsername(username) + '-' : '') +
+          'ofc-highlight-' + highlightId;
+        var downloads = media.map(function (item, index) {
+          return {
+            url: item.url,
+            filename:
+              base + '-' + String(index + 1).padStart(2, '0') + '.' + item.ext,
+          };
+        });
+        return runDownloads(batchId, downloads);
+      })
+      .catch(function (e) {
+        reportProgress({
+          batchId: batchId,
+          phase: 'done',
+          total: 0,
+          saved: 0,
+          failed: 0,
+          message: String((e && e.message) || e),
+        });
+      });
+  }
+
+  /** Sanitises a handle for a filename the same way the content script does. */
+  function safeUsername(username) {
+    return String(username || '')
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[^a-z0-9._-]/gi, '')
+      .replace(/\./g, '_')
+      .slice(0, 40);
+  }
+
   document.addEventListener(DOWNLOAD_EVENT, function (event) {
     var detail = parseDetail(event && event.detail);
-    if (!detail || !Array.isArray(detail.items) || !detail.items.length) return;
+    if (!detail) return;
     var batchId = String(detail.batchId || Date.now());
+
+    // Story highlights arrive as a highlight id rather than a ready item list:
+    // the media lives behind a signed request, so the page world resolves the
+    // stories first and only then downloads them.
+    if (detail.highlightId) {
+      runHighlightDownload(batchId, detail);
+      return;
+    }
+
+    if (!Array.isArray(detail.items) || !detail.items.length) return;
     // Fire and forget; progress is reported back through PROGRESS_EVENT. Guard
     // against an unexpected throw so the button can never be left spinning: a
     // terminal 'done' event is always emitted for this batch.

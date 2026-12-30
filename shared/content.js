@@ -285,7 +285,7 @@
     if (button.__ofcTileIcon) {
       while (button.firstChild) button.removeChild(button.firstChild);
       button.appendChild(button.__ofcTileIcon);
-      var label = downloadLabel(total);
+      var label = button.__ofcRestLabel || downloadLabel(total);
       button.title = label;
       button.setAttribute('aria-label', label);
     } else {
@@ -334,6 +334,10 @@
           button,
           'Downloaded ' + detail.saved + ', failed ' + detail.failed
         );
+      } else if (detail.saved === 0) {
+        // A highlight can resolve to nothing downloadable (all media locked or
+        // DRM-protected); say so instead of claiming a download happened.
+        setButtonLabel(button, detail.message || 'Nothing to download');
       } else {
         setButtonLabel(button, detail.saved > 1 ? 'Downloaded all' : 'Downloaded');
       }
@@ -417,6 +421,10 @@
   // as a square thumbnail; it carries the same annotated data as a post but has
   // no room for a full button, so it gets a compact download icon instead.
   var TILE_SELECTOR = '.b-photos__item';
+  // Story-highlight tiles in a profile header (`HighlightWidget`). A tile is a
+  // cover thumbnail with a story count; the stories behind it are fetched on
+  // demand, so it gets a compact download icon like a media-library tile.
+  var STORY_SELECTOR = '.b-story-item';
   var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
@@ -428,6 +436,10 @@
 
   function findTileNodes() {
     return document.querySelectorAll(TILE_SELECTOR);
+  }
+
+  function findStoryNodes() {
+    return document.querySelectorAll(STORY_SELECTOR);
   }
 
   function domHashes(node) {
@@ -815,6 +827,7 @@
     button.setAttribute('tabindex', '0');
     button.title = label;
     button.setAttribute('aria-label', label);
+    button.__ofcRestLabel = label;
 
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'g-icon');
@@ -862,6 +875,158 @@
     badge.setAttribute('aria-label', 'DRM protected');
     badge.textContent = 'DRM';
     node.appendChild(badge);
+  }
+
+  /**
+   * Processes a single story-highlight tile in a profile header.
+   *
+   * Unlike a media-library tile, a highlight tile carries no media of its own -
+   * only a cover and a story count (annotated by the page-world script as
+   * `data-ofc-highlight` / `data-ofc-highlight-count`). The stories are fetched
+   * on demand when the icon is clicked, so there is nothing to test for here
+   * beyond the presence of a highlight id. Tiles are recycled like everything
+   * else, hence the same signature/rebuild discipline.
+   */
+  function processStoryTile(node) {
+    var highlightId = node.getAttribute('data-ofc-highlight');
+    if (!highlightId) {
+      // Not (yet) annotated; clear anything we may have injected earlier.
+      if (node.getAttribute('data-ofc-story')) {
+        clearStoryInjected(node);
+        node.removeAttribute('data-ofc-story');
+      }
+      return;
+    }
+
+    var username = node.getAttribute('data-ofc-username') || '';
+    var count = Number(node.getAttribute('data-ofc-highlight-count')) || 0;
+    var signature = highlightId + '|' + count + '|' + username;
+
+    if (node.getAttribute('data-ofc-story') === signature) return;
+
+    clearStoryInjected(node);
+    renderStoryButton(node, {
+      highlightId: highlightId,
+      username: username,
+      count: count,
+    });
+    node.setAttribute('data-ofc-story', signature);
+  }
+
+  /** Removes any icon button we injected into a story tile. */
+  function clearStoryInjected(node) {
+    var injected = node.querySelectorAll('.ofc-story-btn');
+    for (var i = 0; i < injected.length; i++) {
+      if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
+    }
+    node.classList.remove('ofc-story-host');
+  }
+
+  /**
+   * Builds the download icon for a story-highlight tile.
+   *
+   * The tile is a `<button>` that opens the story viewer, so the icon is a
+   * nested `<span role="button">` (a `<button>` cannot contain another button)
+   * whose activation suppresses the viewer. It mirrors the media-library icon:
+   * a 36px circle, 40% black, with the site's own download glyph.
+   */
+  function renderStoryButton(node, story) {
+    var label = story.count > 1
+      ? 'Download all ' + story.count + ' stories'
+      : 'Download story';
+    var button = document.createElement('span');
+    button.className = 'ofc-story-btn';
+    button.setAttribute('role', 'button');
+    button.setAttribute('tabindex', '0');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    // Kept so restoring the icon after progress reuses this button's own
+    // wording ("Download all N stories") instead of the generic download label.
+    button.__ofcRestLabel = label;
+
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'g-icon');
+    svg.setAttribute('data-icon-name', 'icon-download');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#icon-download');
+    use.setAttributeNS(
+      'http://www.w3.org/1999/xlink',
+      'xlink:href',
+      '#icon-download'
+    );
+    svg.appendChild(use);
+    button.appendChild(svg);
+    // Reused by setButtonLabel / restoreButtonLabel to show progress and then
+    // put the icon back.
+    button.__ofcTileIcon = svg;
+
+    function activate(event) {
+      // Never let the click reach the tile: it would open the story viewer.
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.getAttribute('aria-disabled') === 'true') return;
+      startStoryDownload(node, button, story);
+    }
+
+    button.addEventListener('click', activate);
+    button.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        activate(event);
+      }
+    });
+
+    // The tile may be statically positioned; give it a positioning context so
+    // the absolutely-placed icon anchors to it (scoped to tiles we touched).
+    node.classList.add('ofc-story-host');
+    node.appendChild(button);
+  }
+
+  /**
+   * Kicks off a highlight download. Unlike cards and tiles, there is no local
+   * item list to send: the page world resolves the highlight's stories first
+   * (through the app's own signed request) and downloads them from there.
+   */
+  function startStoryDownload(node, button, story) {
+    var batchId = 'ofc-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+    var total = story.count || 1;
+
+    activeBatches[batchId] = {
+      button: button,
+      total: total,
+      acked: false,
+      ackTimer: null,
+      watchdog: null,
+    };
+    setButtonDisabled(button, true);
+    setButtonLabel(button, 'Downloading 0/' + total + '…');
+
+    // Same ack/watchdog safety net as the regular download path: a bridge that
+    // never answers must not leave the icon stuck.
+    activeBatches[batchId].ackTimer = setTimeout(function () {
+      var batch = activeBatches[batchId];
+      if (!batch || batch.acked) return;
+      releaseButton(batchId, batch);
+      setButtonLabel(button, 'Download failed');
+      setTimeout(function () {
+        if (button.isConnected) restoreButtonLabel(button, total);
+      }, 4000);
+    }, 20000);
+
+    activeBatches[batchId].watchdog = setTimeout(function () {
+      releaseButton(batchId, activeBatches[batchId]);
+    }, 25 * 60 * 1000);
+
+    document.dispatchEvent(
+      new CustomEvent('ofc:download', {
+        detail: JSON.stringify({
+          batchId: batchId,
+          highlightId: story.highlightId,
+          username: story.username,
+          count: story.count,
+        }),
+      })
+    );
   }
 
   /**
@@ -1250,6 +1415,14 @@
         /* keep scanning */
       }
     }
+    var stories = findStoryNodes();
+    for (var s = 0; s < stories.length; s++) {
+      try {
+        processStoryTile(stories[s]);
+      } catch (e) {
+        /* keep scanning */
+      }
+    }
   }
 
   function isOwnNode(node) {
@@ -1264,6 +1437,7 @@
         node.classList.contains('ofc-drm-note') ||
         node.classList.contains('ofc-tile-btn') ||
         node.classList.contains('ofc-tile-drm') ||
+        node.classList.contains('ofc-story-btn') ||
         node.classList.contains('ofc-download-row'))
     );
   }
@@ -1282,7 +1456,9 @@
     }
     if (
       sawRelevantAdd &&
-      (document.querySelector(CARD_SELECTOR) || document.querySelector(TILE_SELECTOR))
+      (document.querySelector(CARD_SELECTOR) ||
+        document.querySelector(TILE_SELECTOR) ||
+        document.querySelector(STORY_SELECTOR))
     ) {
       scheduleScan();
     }

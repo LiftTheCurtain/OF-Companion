@@ -10,6 +10,8 @@ download their attachments:
 - a **Download all** button that saves every viewable photo and video
 - a **download icon** on each tile of a creator's **media library**
   (`onlyfans.com/<username>/media`), saving that post's attachments
+- a **download icon** on each **story highlight** in a creator's profile header,
+  saving every story in that highlight
 - an explicit **DRM protected** note on any attachment that cannot be downloaded
   because it is delivered as a DRM-protected stream
 
@@ -27,17 +29,22 @@ The extension never issues its own API requests. Instead:
 1. A tiny page-world script (`interceptor.js`) wraps `fetch` and
    `XMLHttpRequest` and broadcasts responses from the chat messages endpoint
    (`/api2/v2/chats/{id}/messages`), the posts endpoint
-   (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`) and the media-library
-   endpoint (`/api2/v2/users/{id}/posts/medias`) via a `CustomEvent`. It also
+   (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`), the media-library
+   endpoint (`/api2/v2/users/{id}/posts/medias`) and the story-highlight detail
+   endpoint (`/api2/v2/stories/highlights/{id}`) via a `CustomEvent`. It also
    reads the per-video durations straight from the page's own component data, so
    even fully locked media and posts rendered from the initial page payload are
    covered. The same pass counts any viewable media that is DRM-protected and
    has no plain URL (see [DRM-protected media](#drm-protected-media)).
 2. The content script (`content.js`) caches the durations, prices and
    downloadable media URLs from those responses and injects the duration chips,
-   the price-per-minute chip, the **Download all** button, the media-library
-   download icon and the DRM note into the matching chat message, post or
-   library tile, re-applying them as the SPA re-renders.
+   the price-per-minute chip, the **Download all** button, the media-library and
+   story-highlight download icons and the DRM note into the matching chat
+   message, post, library tile or highlight, re-applying them as the SPA
+   re-renders. Story-highlight tiles carry no media of their own, so when one is
+   clicked and its stories are not cached yet, the page-world script drives the
+   app's own Vuex action (`stories/fetchHighlightsById`) to make the signed
+   request and then downloads the resolved stories.
 3. Downloads are carried out in the page world: the CDN serves its signed media
    URLs with CORS that trusts the onlyfans.com origin, so the page-world script
    fetches each attachment into a blob and triggers a synthetic download. No
@@ -138,3 +145,9 @@ post has viewable attachments shows a download icon in its top-right corner;
 hovering a tile reveals it (it is always visible on touch devices). Clicking it
 saves that post's attachments and does not open the post. Tiles whose media is
 DRM-only show a small **DRM** badge instead.
+
+On a creator's profile, each **story highlight** in the header shows the same
+download icon in its top-right corner; hovering the highlight reveals it.
+Clicking it downloads every story in that highlight (the stories are fetched
+on demand, since the tiles only carry a cover and a count) and does not open the
+story viewer.
