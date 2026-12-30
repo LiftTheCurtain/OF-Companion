@@ -136,3 +136,87 @@
   margin-bottom: 8px;
 }
 
+/* ---------------------------------------------------------------------------
+   Media-library tile download icon.
+
+   Grid tiles (`a.b-photos__item` on /username/media) are square thumbnails with
+   no room for the full-width button. This icon mirrors the site's own
+   over-thumbnail control (`.b-photos__item__play-btn`): a 36px circle, 40%
+   black, with a centered glyph. It sits in the top-right corner so it never
+   overlaps the native play button, which is centered.
+
+   It is hidden until the tile is hovered, matching how the site reveals its own
+   overlay controls, but stays visible on touch devices (no hover).
+   --------------------------------------------------------------------------- */
+.ofc-tile-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 1000px;
+  background-color: rgba(0, 0, 0, 0.4);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+/* The site's own `.g-icon` rule already sizes the glyph (24px, flex 0 0 24px),
+   exactly like the native play button's icon, so nothing is overridden here. */
+.ofc-tile-btn .g-icon {
+  fill: currentColor;
+}
+
+.b-photos__item:hover .ofc-tile-btn,
+.ofc-tile-btn:focus-visible {
+  opacity: 1;
+}
+
+.ofc-tile-btn:hover {
+  background-color: rgba(0, 0, 0, 0.6);
+}
+
+/* Progress state: the icon is replaced by text, so widen it into a pill. */
+.ofc-tile-btn:disabled,
+.ofc-tile-btn--busy {
+  width: auto;
+  min-width: 36px;
+  padding: 0 10px;
+  border-radius: 1000px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 1;
+}
+
+/* Touch devices cannot hover, so the icon is always visible there. */
+@media (hover: none) {
+  .ofc-tile-btn {
+    opacity: 1;
+  }
+}
+
+/* Small badge for tiles whose media is DRM-only (no download possible). */
+.ofc-tile-drm {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 3px 7px;
+  border-radius: 1000px;
+  background-color: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
+}
+

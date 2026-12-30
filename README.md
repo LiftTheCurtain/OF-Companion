@@ -8,6 +8,8 @@ download their attachments:
 - the **price per minute** across all videos, for **any** paid message or post
   (including ones with a single video)
 - a **Download all** button that saves every viewable photo and video
+- a **download icon** on each tile of a creator's **media library**
+  (`onlyfans.com/<username>/media`), saving that post's attachments
 - an explicit **DRM protected** note on any attachment that cannot be downloaded
   because it is delivered as a DRM-protected stream
 
@@ -24,17 +26,18 @@ The extension never issues its own API requests. Instead:
 
 1. A tiny page-world script (`interceptor.js`) wraps `fetch` and
    `XMLHttpRequest` and broadcasts responses from the chat messages endpoint
-   (`/api2/v2/chats/{id}/messages`) and the posts endpoint
-   (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`) via a `CustomEvent`. It also
+   (`/api2/v2/chats/{id}/messages`), the posts endpoint
+   (`/api2/v2/posts`, `/api2/v2/users/{id}/posts`) and the media-library
+   endpoint (`/api2/v2/users/{id}/posts/medias`) via a `CustomEvent`. It also
    reads the per-video durations straight from the page's own component data, so
    even fully locked media and posts rendered from the initial page payload are
    covered. The same pass counts any viewable media that is DRM-protected and
    has no plain URL (see [DRM-protected media](#drm-protected-media)).
 2. The content script (`content.js`) caches the durations, prices and
    downloadable media URLs from those responses and injects the duration chips,
-   the price-per-minute chip, the **Download all** button and the DRM note into
-   the matching chat message or post elements, re-applying them as the SPA
-   re-renders.
+   the price-per-minute chip, the **Download all** button, the media-library
+   download icon and the DRM note into the matching chat message, post or
+   library tile, re-applying them as the SPA re-renders.
 3. Downloads are carried out in the page world: the CDN serves its signed media
    URLs with CORS that trusts the onlyfans.com origin, so the page-world script
    fetches each attachment into a blob and triggers a synthetic download. No
@@ -129,3 +132,9 @@ viewable attachments gets a **Download all** button, placed directly above the
 native unlock button (or after the media grid when there is no unlock button).
 Attachments that are DRM-protected instead show a **DRM protected** note (see
 above) rather than a button.
+
+On a creator's media library (`onlyfans.com/<username>/media`) every tile whose
+post has viewable attachments shows a download icon in its top-right corner;
+hovering a tile reveals it (it is always visible on touch devices). Clicking it
+saves that post's attachments and does not open the post. Tiles whose media is
+DRM-only show a small **DRM** badge instead.

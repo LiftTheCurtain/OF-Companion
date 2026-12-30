@@ -18,6 +18,7 @@
  * The same treatment is applied to both kinds of content:
  *   - chat messages  .b-chat__message  (component prop `message` / `item`)
  *   - feed posts     .b-post           (component prop `post`)
+ *   - media-library tiles .b-photos__item (component prop `post`)
  */
 (function () {
   'use strict';
@@ -27,9 +28,10 @@
 
   // e.g. https://onlyfans.com/api2/v2/chats/112075015/messages?limit=10...
   var MESSAGES_RE = /\/api2\/v2\/chats\/(\d+)\/messages(?:[/?]|$)/;
-  // e.g. https://onlyfans.com/api2/v2/posts?limit=10      (timeline / feed)
-  //      https://onlyfans.com/api2/v2/users/123/posts?... (profile feed)
-  var POSTS_RE = /\/api2\/v2\/(?:users\/[^/?]+\/)?posts\/?(?:\?|$)/;
+  // e.g. https://onlyfans.com/api2/v2/posts?limit=10        (timeline / feed)
+  //      https://onlyfans.com/api2/v2/users/123/posts?...   (profile feed)
+  //      https://onlyfans.com/api2/v2/users/123/posts/medias (media-library grid)
+  var POSTS_RE = /\/api2\/v2\/(?:users\/[^/?]+\/)?posts(?:\/medias)?\/?(?:\?|$)/;
   // Every other API response (chat list, single chat, user profile, ...) is only
   // scanned for usernames, so creators can be named in downloaded files.
   var HARVEST_RE = /\/api2\//;
@@ -280,6 +282,10 @@
   var TARGETS = [
     { selector: '.b-chat__message', keys: ['message', 'item'] },
     { selector: '.b-post', keys: ['post'] },
+    // Media-library grid tiles (`UsersPostGrid`, prop `post`). Each tile is one
+    // post; it shares the post/message data shape, so it is annotated the same
+    // way and the content script can offer a per-tile download icon.
+    { selector: '.b-photos__item', keys: ['post'] },
   ];
 
   var ID_ATTR = 'data-ofc-id';
@@ -352,8 +358,16 @@
     var linked = usernameFromLinks(node);
     if (linked) return linked;
 
-    // 3. A user object on an ancestor component - posts only (see above).
-    if (!target || target.selector !== '.b-post') return '';
+    // 3. A user object on an ancestor component - posts and media-library tiles
+    //    only (see above). On a profile feed or media library that ancestor is
+    //    the profile owner, so it is the creator. Chat messages are excluded:
+    //    there the nearest user object can be the *viewer*.
+    if (
+      !target ||
+      (target.selector !== '.b-post' && target.selector !== '.b-photos__item')
+    ) {
+      return '';
+    }
     var vm = node.__vue__;
     var depth = 0;
     while (vm && depth++ < 40) {
@@ -396,7 +410,11 @@
   function handleFromHref(href) {
     var m = /^\/([a-z0-9_.-]{2,40})\/?(?:[?#]|$)/i.exec(href || '');
     if (!m) return '';
-    return RESERVED_ROUTES.test(m[1]) ? '' : m[1];
+    var handle = m[1];
+    // A bare numeric path segment is a post/media id (e.g. /2999378961), never
+    // a creator handle, so it must not be mistaken for one.
+    if (/^[0-9]+$/.test(handle)) return '';
+    return RESERVED_ROUTES.test(handle) ? '' : handle;
   }
 
   function usernameFromLinks(node) {

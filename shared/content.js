@@ -255,12 +255,50 @@
   // ---------------------------------------------------------------------------
   var activeBatches = Object.create(null);
 
+  /** Enables/disables a button (works for both <button> and the tile <span>). */
+  function setButtonDisabled(button, disabled) {
+    if ('disabled' in button) button.disabled = disabled;
+    if (button.__ofcTileIcon) {
+      button.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+      button.classList.toggle('ofc-tile-btn--busy', !!disabled);
+    }
+  }
+
+  /**
+   * Writes a transient status label onto a button.
+   *
+   * A media-library tile button normally shows an icon; a text status would
+   * overwrite it, so the icon is kept aside and restored afterwards by
+   * `restoreButtonLabel`.
+   */
+  function setButtonLabel(button, text) {
+    if (button.__ofcTileIcon) {
+      while (button.firstChild) button.removeChild(button.firstChild);
+      button.textContent = text;
+    } else {
+      button.textContent = text;
+    }
+  }
+
+  /** Restores a button to its resting label (or icon) once a batch is done. */
+  function restoreButtonLabel(button, total) {
+    if (button.__ofcTileIcon) {
+      while (button.firstChild) button.removeChild(button.firstChild);
+      button.appendChild(button.__ofcTileIcon);
+      var label = downloadLabel(total);
+      button.title = label;
+      button.setAttribute('aria-label', label);
+    } else {
+      button.textContent = downloadLabel(total);
+    }
+  }
+
   /** Restores a button to its resting label once a batch is finished. */
   function finishButton(button, batch) {
-    button.disabled = false;
-    var base = downloadLabel(batch && batch.total ? batch.total : 1);
+    setButtonDisabled(button, false);
+    var total = batch && batch.total ? batch.total : 1;
     setTimeout(function () {
-      if (button.isConnected) button.textContent = base;
+      if (button.isConnected) restoreButtonLabel(button, total);
     }, 4000);
   }
 
@@ -290,16 +328,19 @@
     if (detail.phase === 'done') {
       delete activeBatches[detail.batchId];
       if (batch.watchdog) clearTimeout(batch.watchdog);
-      button.disabled = false;
+      setButtonDisabled(button, false);
       if (detail.failed > 0) {
-        button.textContent = 'Downloaded ' + detail.saved + ', failed ' + detail.failed;
+        setButtonLabel(
+          button,
+          'Downloaded ' + detail.saved + ', failed ' + detail.failed
+        );
       } else {
-        button.textContent = detail.saved > 1 ? 'Downloaded all' : 'Downloaded';
+        setButtonLabel(button, detail.saved > 1 ? 'Downloaded all' : 'Downloaded');
       }
       // Restore the normal label shortly after, so the button stays usable.
       setTimeout(function () {
         if (button.isConnected && !activeBatches[detail.batchId]) {
-          button.textContent = downloadLabel(batch.total);
+          restoreButtonLabel(button, batch.total);
         }
       }, 4000);
       return;
@@ -315,18 +356,18 @@
       } else if (detail.received > 0) {
         label += ' (' + formatBytes(detail.received) + ')';
       }
-      button.textContent = label + '…';
+      setButtonLabel(button, label + '…');
       return;
     }
 
     if (detail.phase === 'item-done' || detail.phase === 'item-error') {
       var processed = (detail.saved || 0) + (detail.failed || 0);
-      button.textContent = 'Downloading ' + processed + '/' + detail.total + '…';
+      setButtonLabel(button, 'Downloading ' + processed + '/' + detail.total + '…');
       return;
     }
 
     if (detail.phase === 'start') {
-      button.textContent = 'Downloading ' + detail.index + '/' + detail.total + '…';
+      setButtonLabel(button, 'Downloading ' + detail.index + '/' + detail.total + '…');
     }
   });
 
@@ -372,6 +413,10 @@
   var CHAT_MESSAGE_SELECTOR = '.b-chat__message';
   var POST_SELECTOR = '.b-post';
   var CARD_SELECTOR = CHAT_MESSAGE_SELECTOR + ', ' + POST_SELECTOR;
+  // Media-library grid tiles (`/username/media`). Each tile is one post rendered
+  // as a square thumbnail; it carries the same annotated data as a post but has
+  // no room for a full button, so it gets a compact download icon instead.
+  var TILE_SELECTOR = '.b-photos__item';
   var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
@@ -379,6 +424,10 @@
     var nodes = document.querySelectorAll(CARD_SELECTOR);
     if (nodes.length) return nodes;
     return document.querySelectorAll('[at-attr="chat_message"]');
+  }
+
+  function findTileNodes() {
+    return document.querySelectorAll(TILE_SELECTOR);
   }
 
   function domHashes(node) {
@@ -697,6 +746,125 @@
   }
 
   /**
+   * Processes a single media-library tile (`/username/media`).
+   *
+   * A tile is one post shown as a square thumbnail. It has no room for the
+   * full-width button, so a compact icon button is placed in the tile's corner
+   * instead. Tiles are recycled by the virtual scroller exactly like cards, so
+   * the same signature/rebuild discipline applies.
+   */
+  function processTile(node) {
+    var entry = resolveEntry(node);
+    var downloads = entry && Array.isArray(entry.downloads) ? entry.downloads : [];
+    var canDownload = downloads.length > 0;
+    var drmOnly = entry && entry.drmOnly ? entry.drmOnly : 0;
+
+    var username = entry ? entry.username || '' : '';
+    var signature =
+      canDownload || drmOnly
+        ? String(entry.id) +
+          '|' +
+          downloads.length +
+          '|drm:' +
+          drmOnly +
+          '|' +
+          username +
+          ':' +
+          entry.id
+        : '';
+
+    if (node.getAttribute('data-ofc-tile') === signature) return;
+
+    clearTileInjected(node);
+
+    if (!canDownload && !drmOnly) {
+      node.setAttribute('data-ofc-tile', signature);
+      return;
+    }
+
+    if (canDownload) renderTileButton(node, entry);
+    else renderTileDrmBadge(node, entry);
+
+    node.setAttribute('data-ofc-tile', signature);
+  }
+
+  /** Removes any icon button or badge we injected into a tile. */
+  function clearTileInjected(node) {
+    var injected = node.querySelectorAll('.ofc-tile-btn, .ofc-tile-drm');
+    for (var i = 0; i < injected.length; i++) {
+      if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
+    }
+  }
+
+  /**
+   * Builds a download icon for a media-library tile, styled to match the site's
+   * own over-thumbnail controls (`.b-photos__item__play-btn`: 36px circle, 40%
+   * black, centered glyph). It sits in the tile's top-right corner, opposite the
+   * play button, so the two never overlap.
+   *
+   * The tile itself is an `<a>`, and interactive content (a `<button>`) must not
+   * be nested inside an anchor. The site solves this the same way for its play
+   * control: a `<span role="button">` with its own click/keyboard handling, and
+   * navigation is suppressed on activation.
+   */
+  function renderTileButton(node, entry) {
+    var label = downloadLabel(entry.downloads.length);
+    var button = document.createElement('span');
+    button.className = 'ofc-tile-btn';
+    button.setAttribute('role', 'button');
+    button.setAttribute('tabindex', '0');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'g-icon');
+    svg.setAttribute('data-icon-name', 'icon-download');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#icon-download');
+    use.setAttributeNS(
+      'http://www.w3.org/1999/xlink',
+      'xlink:href',
+      '#icon-download'
+    );
+    svg.appendChild(use);
+    button.appendChild(svg);
+    // Keep the icon aside so a progress label can be shown and then replaced by
+    // the icon again (see setButtonLabel / restoreButtonLabel).
+    button.__ofcTileIcon = svg;
+
+    function activate(event) {
+      // The tile itself is an <a> to the post: never let the click navigate.
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.getAttribute('aria-disabled') === 'true') return;
+      startDownload(node, button, entry);
+    }
+
+    button.addEventListener('click', activate);
+    button.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        activate(event);
+      }
+    });
+
+    node.appendChild(button);
+  }
+
+  /** Marks a tile whose media is DRM-only, so the missing icon is explained. */
+  function renderTileDrmBadge(node, entry) {
+    var badge = document.createElement('span');
+    badge.className = 'ofc-tile-drm';
+    badge.title =
+      entry.drmOnly +
+      (entry.drmOnly === 1 ? ' attachment is' : ' attachments are') +
+      ' DRM-protected and cannot be downloaded';
+    badge.setAttribute('aria-label', 'DRM protected');
+    badge.textContent = 'DRM';
+    node.appendChild(badge);
+  }
+
+  /**
    * Processes a single card - a chat message or a feed post.
    *
    * Vue recycles card elements as feeds virtualise, so the same node can later
@@ -983,8 +1151,8 @@
       ackTimer: null,
       watchdog: null,
     };
-    button.disabled = true;
-    button.textContent = 'Downloading 0/' + items.length + '…';
+    setButtonDisabled(button, true);
+    setButtonLabel(button, 'Downloading 0/' + items.length + '…');
 
     // If the page world never acknowledges the request at all (bridge missing
     // or the event was lost), re-enable the button so it cannot hang. Once the
@@ -993,9 +1161,9 @@
       var batch = activeBatches[batchId];
       if (!batch || batch.acked) return;
       releaseButton(batchId, batch);
-      button.textContent = 'Download failed';
+      setButtonLabel(button, 'Download failed');
       setTimeout(function () {
-        if (button.isConnected) button.textContent = downloadLabel(items.length);
+        if (button.isConnected) restoreButtonLabel(button, items.length);
       }, 4000);
     }, 15000);
 
@@ -1074,6 +1242,14 @@
         /* keep scanning */
       }
     }
+    var tiles = findTileNodes();
+    for (var t = 0; t < tiles.length; t++) {
+      try {
+        processTile(tiles[t]);
+      } catch (e) {
+        /* keep scanning */
+      }
+    }
   }
 
   function isOwnNode(node) {
@@ -1086,6 +1262,8 @@
         node.classList.contains('ofc-chips') ||
         node.classList.contains('ofc-download-btn') ||
         node.classList.contains('ofc-drm-note') ||
+        node.classList.contains('ofc-tile-btn') ||
+        node.classList.contains('ofc-tile-drm') ||
         node.classList.contains('ofc-download-row'))
     );
   }
@@ -1102,7 +1280,12 @@
         }
       }
     }
-    if (sawRelevantAdd && document.querySelector(CARD_SELECTOR)) scheduleScan();
+    if (
+      sawRelevantAdd &&
+      (document.querySelector(CARD_SELECTOR) || document.querySelector(TILE_SELECTOR))
+    ) {
+      scheduleScan();
+    }
   });
 
   function start() {
