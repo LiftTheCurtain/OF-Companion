@@ -14,6 +14,8 @@ download their attachments:
   saving every story in that highlight
 - a **download icon** on each **story** in the home-feed stories strip, saving
   that creator's current stories
+- a **Reddit** tab in a creator's profile tab strip that opens a Reddit search
+  for that creator's handle (`reddit.com/search/?q=<username>`) in a new tab
 - an explicit **DRM protected** note on any attachment that cannot be downloaded
   because it is delivered as a DRM-protected stream
 
@@ -41,8 +43,9 @@ The extension never issues its own API requests. Instead:
 2. The content script (`content.js`) caches the durations, prices and
    downloadable media URLs from those responses and injects the duration chips,
    the price-per-minute chip, the **Download all** button, the media-library and
-   story download icons and the DRM note into the matching chat message, post,
-   library tile or story tile, re-applying them as the SPA re-renders.
+   story download icons, the profile **Reddit** tab and the DRM note into the
+   matching chat message, post, library tile, story tile or profile tab strip,
+   re-applying them as the SPA re-renders.
    Story tiles carry no media of their own, so when one is clicked and its
    stories are not cached yet, the page-world script drives the app's own Vuex
    action (`stories/fetchHighlightsById` for a saved highlight,
@@ -159,3 +162,9 @@ The same icon appears on each story in the **home feed's** stories strip (the
 row of avatars at the top of `onlyfans.com/`), downloading that creator's
 current stories. The first tile of a profile's story strip — the creator's live
 stories, rather than a saved highlight — is covered too.
+
+A creator's **profile** tab strip (Posts / Media / ...) gains one extra
+**Reddit** tab. It looks like a native tab and opens a Reddit search for that
+creator's handle (`https://www.reddit.com/search/?q=<username>`) in a new tab.
+The handle is read from the profile URL; the tab is only added to a profile's own
+strip, so the media-library filter bar that uses the same markup is left alone.

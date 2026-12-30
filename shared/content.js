@@ -425,6 +425,9 @@
   // cover thumbnail with a story count; the stories behind it are fetched on
   // demand, so it gets a compact download icon like a media-library tile.
   var STORY_SELECTOR = '.b-story-item';
+  // The profile's tab strip (Posts / Media / ...). A Reddit search shortcut is
+  // appended to it as one more tab, linking out to reddit.com.
+  var PROFILE_TABS_SELECTOR = '.b-tabs__nav__list';
   var CAPTION_SELECTORS = ['.m-editor-fs__default', '.b-post__text'];
   var CONTENT_ICONS_SELECTOR = '.content-icons';
 
@@ -440,6 +443,10 @@
 
   function findStoryNodes() {
     return document.querySelectorAll(STORY_SELECTOR);
+  }
+
+  function findProfileTabNodes() {
+    return document.querySelectorAll(PROFILE_TABS_SELECTOR);
   }
 
   function domHashes(node) {
@@ -1035,6 +1042,115 @@
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Reddit search shortcut on the profile tab strip.
+  // ---------------------------------------------------------------------------
+  // The site's SVG sprite ships no Reddit glyph, so the tab carries its own
+  // inline logo (simple-icons' Reddit mark, viewBox 0 0 24 24).
+  var REDDIT_ICON_PATH =
+    'M12 0C5.373 0 0 5.373 0 12c0 3.314 1.343 6.314 3.515 8.485l-2.286 ' +
+    '2.286C.775 23.225 1.097 24 1.738 24H12c6.627 0 12-5.373 12-12S18.627 0 ' +
+    '12 0Zm4.388 3.199c1.104 0 1.999.895 1.999 1.999 0 1.105-.895 2-1.999 ' +
+    '2-.946 0-1.739-.657-1.947-1.539v.002c-1.147.162-2.032 1.15-2.032 ' +
+    '2.341v.007c1.776.067 3.4.567 4.686 1.363.473-.363 1.064-.58 ' +
+    '1.707-.58 1.547 0 2.802 1.254 2.802 2.802 0 1.117-.655 2.081-1.601 ' +
+    '2.531-.088 3.256-3.637 5.876-7.997 5.876-4.361 ' +
+    '0-7.905-2.617-7.998-5.87-.954-.447-1.614-1.415-1.614-2.538 ' +
+    '0-1.548 1.255-2.802 2.803-2.802.645 0 1.239.218 1.712.585 ' +
+    '1.275-.79 2.881-1.291 4.64-1.365v-.01c0-1.663 1.263-3.034 ' +
+    '2.88-3.207.188-.911.993-1.595 1.959-1.595Zm-8.085 8.376c-.784 ' +
+    '0-1.459.78-1.506 1.797-.047 1.016.64 1.429 1.426 1.429.786 0 ' +
+    '1.371-.369 1.418-1.385.047-1.017-.553-1.841-1.338-1.841Zm7.406 ' +
+    '0c-.786 0-1.385.824-1.338 1.841.047 1.017.634 1.385 1.418 ' +
+    '1.385.785 0 1.473-.413 1.426-1.429-.046-1.017-.721-1.797-1.506-1.797Zm' +
+    '-3.703 4.013c-.974 0-1.907.048-2.77.135-.147.015-.241.168-.183.305.483 ' +
+    '1.154 1.622 1.964 2.953 1.964 1.33 0 2.47-.81 ' +
+    '2.953-1.964.057-.137-.037-.29-.184-.305-.863-.087-1.795-.135-2.769-.135Z';
+
+  /**
+   * The handle of the profile currently being viewed, taken from the URL
+   * (profiles live at `/username`). Reserved app routes are rejected.
+   */
+  function profileUsername() {
+    return handleFromHref(location.pathname);
+  }
+
+  /** Removes the Reddit shortcut we injected into a tab strip. */
+  function clearRedditTab(node) {
+    var injected = node.querySelectorAll('.ofc-reddit-tab');
+    for (var i = 0; i < injected.length; i++) {
+      if (injected[i].parentNode) injected[i].parentNode.removeChild(injected[i]);
+    }
+  }
+
+  /**
+   * Adds a Reddit search shortcut to a profile's tab strip.
+   *
+   * The strip (`.b-tabs__nav__list`) lists the profile's own tabs (Posts,
+   * Media, ...). One more item is appended that reuses the site's tab classes,
+   * so it looks and behaves like a native tab, but links out to a Reddit search
+   * for the creator's handle. It is only added to a profile strip - identified
+   * by its links pointing at `/username` - so unrelated tab strips elsewhere in
+   * the app are left alone.
+   */
+  function processProfileTabs(node) {
+    var username = profileUsername();
+    var firstLink = node.querySelector('.b-tabs__nav__link');
+    var isProfileStrip =
+      !!firstLink &&
+      handleFromHref(firstLink.getAttribute('href')) === username;
+    if (!username || !isProfileStrip) {
+      clearRedditTab(node);
+      return;
+    }
+
+    var href =
+      'https://www.reddit.com/search/?q=' + encodeURIComponent(username);
+    var existing = node.querySelector('.ofc-reddit-tab');
+    if (existing) {
+      // Handle can change when Vue recycles the strip across profiles.
+      var existingLink = existing.querySelector('.ofc-reddit-link');
+      if (existingLink && existingLink.getAttribute('href') !== href) {
+        existingLink.setAttribute('href', href);
+        existingLink.title = 'Search @' + username + ' on Reddit';
+        existingLink.setAttribute('aria-label', existingLink.title);
+      }
+      return;
+    }
+
+    var item = document.createElement('li');
+    item.className = 'b-tabs__nav__item ofc-reddit-tab';
+
+    var link = document.createElement('a');
+    link.className =
+      'b-tabs__nav__link m-reset-wcag-link-focus m-with-rectangle-hover ' +
+      'm-tb-sm ofc-reddit-link';
+    link.setAttribute('href', href);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+    link.setAttribute('tabindex', '0');
+    link.title = 'Search @' + username + ' on Reddit';
+    link.setAttribute('aria-label', link.title);
+
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'ofc-reddit-icon');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', REDDIT_ICON_PATH);
+    svg.appendChild(path);
+
+    var text = document.createElement('span');
+    text.className = 'b-tabs__nav__text';
+    text.textContent = 'Reddit';
+
+    link.appendChild(svg);
+    link.appendChild(text);
+    item.appendChild(link);
+    node.appendChild(item);
+  }
+
   /**
    * Processes a single card - a chat message or a feed post.
    *
@@ -1429,6 +1545,14 @@
         /* keep scanning */
       }
     }
+    var tabStrips = findProfileTabNodes();
+    for (var p = 0; p < tabStrips.length; p++) {
+      try {
+        processProfileTabs(tabStrips[p]);
+      } catch (e) {
+        /* keep scanning */
+      }
+    }
   }
 
   function isOwnNode(node) {
@@ -1444,6 +1568,7 @@
         node.classList.contains('ofc-tile-btn') ||
         node.classList.contains('ofc-tile-drm') ||
         node.classList.contains('ofc-story-btn') ||
+        node.classList.contains('ofc-reddit-tab') ||
         node.classList.contains('ofc-download-row'))
     );
   }
@@ -1464,7 +1589,8 @@
       sawRelevantAdd &&
       (document.querySelector(CARD_SELECTOR) ||
         document.querySelector(TILE_SELECTOR) ||
-        document.querySelector(STORY_SELECTOR))
+        document.querySelector(STORY_SELECTOR) ||
+        document.querySelector(PROFILE_TABS_SELECTOR))
     ) {
       scheduleScan();
     }

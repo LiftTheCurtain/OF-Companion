@@ -286,3 +286,21 @@
   }
 }
 
+/* ---------------------------------------------------------------------------
+   Reddit search shortcut (profile tab strip).
+
+   One extra item is appended to `.b-tabs__nav__list`. It reuses the site's own
+   `b-tabs__nav__*` classes for the box, typography, colour and hover, so only
+   the logo and the icon/text gap need styling here.
+   --------------------------------------------------------------------------- */
+.ofc-reddit-link {
+  gap: 6px;
+}
+
+.ofc-reddit-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: currentColor;
+}
+
